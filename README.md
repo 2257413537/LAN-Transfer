@@ -2,18 +2,30 @@
 
 > 局域网内多设备间快速传输文件和消息的轻量级工具——无需互联网，无需安装客户端，打开浏览器即用。支持打包为独立桌面应用。
 
+## 下载桌面应用
+
+打开 [GitHub Releases](https://github.com/2257413537/LAN-Transfer/releases/latest)，按电脑架构选择文件。桌面应用内置局域网服务，无需另外安装 Python。
+
+| 系统 | 下载文件 | 启动方式 |
+| --- | --- | --- |
+| Windows 64 位（Intel / AMD） | `LAN-Transfer-windows-x64.exe` | 直接双击。 |
+| macOS（Apple 芯片） | `LAN-Transfer-macos-arm64.zip` | 解压后打开 `LAN Transfer.app`。 |
+| macOS（Intel 芯片） | `LAN-Transfer-macos-x64.zip` | 解压后打开 `LAN Transfer.app`。 |
+
+发布页的 `SHA256SUMS.txt` 可用于核对下载文件。macOS 发布包使用临时签名，尚未经过 Apple 公证。
+
 ## 快速上手
 
 ### 环境要求
 
-- Python 3.10+
+- 从源码运行或自行打包需要 Python 3.10+。
 
 ### 安装
 
 ```bash
 # 克隆仓库
-git clone https://github.com/<your-username>/lan-transfer.git
-cd lan-transfer
+git clone https://github.com/2257413537/LAN-Transfer.git
+cd LAN-Transfer
 
 # 安装依赖
 pip install -r requirements.txt
@@ -25,7 +37,13 @@ pip install -r requirements.txt
 python server.py
 ```
 
-启动后终端会显示局域网地址（如 `http://192.168.1.100:8080`），在同一局域网内的任意设备浏览器中打开该地址即可使用。手机端可通过扫描页面上的二维码快速连接。
+在运行服务的电脑上打开 `http://localhost:8080`，点击右上角的二维码。在另一台尚未配对的设备上，可以扫码自动配对，也可以在浏览器输入「手动连接」下显示的局域网地址，再在网页的「配对码」输入框里填写 8 位数字。配对码 5 分钟内有效，每个码可配对一台设备。已配对的浏览器会直接进入应用。
+
+`All` 是所有已配对设备共用的频道。选择单台设备时，只有发送方和接收方能查看对应的消息或下载附件。发送方可以删除自己发出的内容，主机也可以清理共享频道。附件可用容量取决于主机磁盘剩余空间。局域网访问使用 HTTP，请在可信网络上使用。
+
+在电脑上，可以将多个文件和文件夹一起拖进窗口，也可以通过输入框旁的「选文件」和「选文件夹」添加附件。附件会先出现在当前会话的待发送区，点击发送或按 Enter 才开始上传。接收方点击文件夹卡片后可下载 ZIP。要保留空目录，请拖入文件夹，或使用桌面应用的「选文件夹」。上传失败后，可在待发送区重试。
+
+升级前可备份 `data/` 和 `uploads/`。旧设备 ID 曾随设备列表公开，因此其他设备需要重新配对。升级前的共享记录和附件继续可用，旧定向记录保留在原数据目录，其访问仍绑定到原设备 ID。若主机在同一个浏览器和地址保留了旧设备 ID，升级时会恢复该主机身份。
 
 ### 桌面应用模式
 
@@ -37,27 +55,41 @@ python desktop.py
 
 桌面模式会打开一个独立窗口（基于系统 WebView），同时保持局域网内其他设备通过浏览器访问的能力。
 
-### 打包为 exe
+## 从源码打包
 
-将应用打包为单个可执行文件，方便分发给没有 Python 环境的用户：
+### macOS
 
 ```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt -r requirements-build.txt
+./build-macos.sh
+```
+
+生成的 `dist/LAN Transfer.app` 与构建机器的处理器架构一致。macOS 打包版把数据保存到 `~/Library/Application Support/LAN Transfer/`。如果此前是从源码运行，可先退出应用，再把项目中的 `data/` 和 `uploads/` 复制到该目录。
+
+### Windows
+
+```bash
+python -m pip install -r requirements.txt -r requirements-build.txt
 # 一键打包（首次会自动生成图标）
 build.bat
 ```
 
-打包完成后，可执行文件位于 `dist/LAN Transfer.exe`。双击即可运行，无需安装 Python 或任何依赖。
+可执行文件位于 `dist/LAN Transfer.exe`，数据保存在可执行文件旁的 `data/` 和 `uploads/`。升级前关闭旧版，将新文件放入同一目录。
+
+当 `main` 中的 `VERSION` 更新时，GitHub Actions 会构建并验证三个平台包，全部通过后再发布到 GitHub Releases。
 
 ## 功能特性
 
 - **多设备互联** — 支持 Windows、Android、iPad 等任意设备通过浏览器接入
-- **实时消息** — 文本消息与文件传输实时推送，基于 WebSocket
+- **实时消息** — 支持共享频道和指定设备发送，接收方实时收到消息和附件
+- **附件传输** — 支持批量拖拽、按会话暂存附件、直接发送文件夹及逐项重试。文件大小取决于主机可用空间
 - **QR 码连接** — 一键生成二维码，手机扫码即可加入
 - **文件管理** — 按日期日历视图浏览，支持按类型筛选
 - **批量操作** — 多选后一键复制、批量下载、批量删除
 - **Emoji 支持** — 内置 Emoji 选择器，消息更生动
 - **全文搜索** — 快速检索历史消息和文件
-- **桌面应用** — 支持打包为独立 exe，原生窗口体验，无需浏览器
+- **桌面应用** — 提供 Windows 可执行文件和 macOS 应用包
 - **零配置** — 自动检测局域网 IP，无需手动填写地址
 - **无需安装客户端** — 任何现代浏览器均可使用
 
@@ -109,7 +141,7 @@ build.bat
 
 ### 测试要求
 
-- 提交前确保 `python server.py` 能正常启动
+- 提交前确保 `python server.py` 能正常启动，并运行 `python -m unittest discover -s tests -v`
 - 新功能请在 PR 描述中说明测试步骤
 - 如修复 Bug，请描述复现方法和修复方案
 

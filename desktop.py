@@ -1,109 +1,147 @@
-"""LAN Transfer - Desktop Application (pywebview)"""
+"""Native desktop window and background LAN Transfer server."""
 
-import sys
-import os
 import asyncio
-import threading
+import os
+import secrets
 import socket
+import sys
+import threading
 from pathlib import Path
+from urllib.parse import urlsplit
 
-# ---------------------------------------------------------------------------
-# Path resolution
-# ---------------------------------------------------------------------------
-if getattr(sys, "frozen", False):
-    _BUNDLE_DIR = Path(sys._MEIPASS)
-    _APP_DIR = Path(os.path.dirname(sys.executable))
-else:
-    _BUNDLE_DIR = Path(os.path.dirname(os.path.abspath(__file__)))
-    _APP_DIR = _BUNDLE_DIR
+import webview
+from aiohttp import web
+
+import server
 
 
-# ---------------------------------------------------------------------------
-# Free-port helper
-# ---------------------------------------------------------------------------
-def _find_port(preferred: int = 8080) -> int:
-    for port in (preferred, 0):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            try:
-                s.bind(("", port))
-                return s.getsockname()[1]
-            except OSError:
-                continue
-    return preferred
+class NativeFolderPicker:
+    def __init__(self):
+        self.selections = {}
+        self.lock = threading.Lock()
+
+    def remember(self, path):
+        selection = secrets.token_urlsafe(32)
+        with self.lock:
+            self.selections[selection] = path
+        return {"selection": selection, "name": path.name}
+
+    def get(self, selection):
+        with self.lock:
+            return self.selections.get(selection)
+
+    def discard(self, selection):
+        with self.lock:
+            self.selections.pop(selection, None)
 
 
-# ---------------------------------------------------------------------------
-# Configure & import server
-# ---------------------------------------------------------------------------
-import server  # noqa: E402
-from aiohttp import web  # noqa: E402
-
-_port = _find_port()
-
-server.STATIC_DIR = _BUNDLE_DIR / "public"
-server.UPLOAD_DIR = _APP_DIR / "uploads"
-server.DATA_DIR = _APP_DIR / "data"
-server.MESSAGES_FILE = server.DATA_DIR / "messages.json"
-server.DEVICES_FILE = server.DATA_DIR / "devices.json"
-server.PORT = _port
-
-server.UPLOAD_DIR.mkdir(exist_ok=True)
-server.DATA_DIR.mkdir(exist_ok=True)
-
-server.history = server.load_json(server.MESSAGES_FILE, [])
-server.device_registry = server.load_json(server.DEVICES_FILE, {})
-
-# ---------------------------------------------------------------------------
-# Background aiohttp server
-# ---------------------------------------------------------------------------
-_runner = None
-_loop = None
-_ready = threading.Event()
+def storage_directory():
+    override = os.environ.get("LAN_TRANSFER_HOME")
+    if override:
+        return Path(override).expanduser().resolve()
+    if not getattr(sys, "frozen", False):
+        return server.BASE_DIR
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "LAN Transfer"
+    return Path(sys.executable).resolve().parent
 
 
-def _serve():
-    global _runner, _loop
-    _loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(_loop)
-    app = server.create_app()
-    _runner = web.AppRunner(app)
-    _loop.run_until_complete(_runner.setup())
-    site = web.TCPSite(_runner, "0.0.0.0", _port)
-    _loop.run_until_complete(site.start())
-    _ready.set()
-    _loop.run_forever()
+def bind_listener():
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        try:
+            listener.bind((server.HOST, server.PORT))
+        except OSError:
+            listener.bind((server.HOST, 0))
+        listener.setblocking(False)
+        return listener
+    except OSError:
+        listener.close()
+        raise
 
 
-# ---------------------------------------------------------------------------
-# Main
-# ---------------------------------------------------------------------------
 def main():
-    threading.Thread(target=_serve, daemon=True).start()
-    if not _ready.wait(timeout=15):
-        print("[desktop] ERROR: server failed to start")
-        return
+    storage = storage_directory()
+    folder_picker = NativeFolderPicker()
+    results = {}
+    ready = threading.Event()
 
-    import webview  # noqa: E402
+    async def serve():
+        results["loop"] = asyncio.get_running_loop()
+        results["shutdown"] = asyncio.Event()
+        with bind_listener() as listener:
+            port = listener.getsockname()[1]
+            app = server.create_app(
+                data_dir=storage / "data", upload_dir=storage / "uploads", port=port,
+                native_folder_picker=folder_picker,
+            )
+            runner = web.AppRunner(app, handler_cancellation=True)
+            await runner.setup()
+            try:
+                await web.SockSite(runner, listener).start()
+                results["port"] = port
+                ready.set()
+                await results["shutdown"].wait()
+            finally:
+                await runner.cleanup()
 
-    icon_path = _BUNDLE_DIR / "public" / "app.ico"
+    def run_server():
+        try:
+            asyncio.run(serve())
+        except Exception as error:
+            results["error"] = error
+            ready.set()
+
+    thread = threading.Thread(target=run_server, daemon=True)
+    thread.start()
+    ready.wait()
+    if "error" in results:
+        error = results["error"]
+        if sys.platform == "darwin":
+            from AppKit import NSAlert
+
+            alert = NSAlert.alloc().init()
+            alert.setMessageText_("LAN Transfer 无法启动")
+            alert.setInformativeText_(str(error))
+            alert.runModal()
+            return
+        raise error
+
+    port = results["port"]
+    webview.settings["ALLOW_DOWNLOADS"] = True
+    icon = server.BASE_DIR / "public" / "app.ico"
+    origin = f"http://localhost:{port}"
     window = webview.create_window(
-        "LAN Transfer",
-        url=f"http://localhost:{_port}",
-        width=1200,
-        height=800,
-        min_size=(800, 600),
-        text_select=True,
+        "LAN Transfer", url=origin, width=1200, height=800,
+        min_size=(800, 600), text_select=True,
     )
 
-    def _on_closed(*_a):
-        if _loop and _loop.is_running():
-            _loop.call_soon_threadsafe(_loop.stop)
+    def app_page_open():
+        location = urlsplit(window.get_current_url() or "")
+        return f"{location.scheme}://{location.netloc}" == origin and location.path in ("", "/")
 
-    window.events.closed += _on_closed
-    webview.start(
-        debug=not getattr(sys, "frozen", False),
-        icon=str(icon_path) if icon_path.exists() else None,
-    )
+    def choose_folder():
+        if not app_page_open():
+            return None
+        dialog = webview.FileDialog.FOLDER if hasattr(webview, "FileDialog") else webview.FOLDER_DIALOG
+        paths = window.create_file_dialog(dialog)
+        if paths and app_page_open():
+            return folder_picker.remember(Path(paths[0]))
+        return None
+
+    def discard_folder(selection):
+        if isinstance(selection, str) and app_page_open():
+            folder_picker.discard(selection)
+
+    window.expose(choose_folder, discard_folder)
+    try:
+        webview.start(
+            debug=False, private_mode=False, storage_path=str(storage / "data" / "webview"),
+            icon=str(icon) if sys.platform == "win32" and icon.exists() else None,
+        )
+    finally:
+        results["loop"].call_soon_threadsafe(results["shutdown"].set)
+        thread.join()
 
 
 if __name__ == "__main__":

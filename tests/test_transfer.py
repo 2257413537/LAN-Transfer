@@ -1,0 +1,253 @@
+import asyncio
+import errno
+import io
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import quote
+
+from aiohttp import CookieJar, FormData, WSServerHandshakeError
+from aiohttp.test_utils import TestClient, TestServer
+
+import server
+
+
+class TransferTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.app = server.create_app(
+            data_dir=self.root / "data", upload_dir=self.root / "uploads",
+            lan_ip="192.168.1.20",
+        )
+        self.http = TestServer(self.app)
+        await self.http.start_server()
+        self.addAsyncCleanup(self.http.close)
+        self.host = await self.client()
+        self.lan_headers = {"Host": "192.168.1.20"}
+
+    async def client(self):
+        client = TestClient(self.http, cookie_jar=CookieJar(unsafe=True))
+        await client.start_server()
+        self.addAsyncCleanup(client.close)
+        return client
+
+    async def pair(self, client, host=False):
+        if host:
+            response = await client.post("/api/session", json={})
+        else:
+            info = await self.host.get("/api/lan-info")
+            self.assertEqual(info.status, 200)
+            code = (await info.json())["code"]
+            response = await client.post("/api/session", json={"code": code}, headers=self.lan_headers)
+        self.assertEqual(response.status, 200, await response.text())
+        self.assertTrue(response.cookies[server.SESSION_COOKIE]["httponly"])
+        return response
+
+    async def event(self, ws, action):
+        while True:
+            event = await ws.receive_json(timeout=3)
+            if event["action"] == action:
+                return event
+
+    async def socket(self, client, host=False):
+        ws = await client.ws_connect("/ws", headers={} if host else self.lan_headers)
+        registration = await self.event(ws, "registered")
+        return ws, registration
+
+    async def upload(self, client, target, data=b"document", filename="附件 #1.txt", **query):
+        form = FormData(quote_fields=False)
+        form.add_field("file", data, filename=filename)
+        return await client.post("/api/upload", params={"to": target, **query}, data=form)
+
+    async def test_pairing_and_private_delivery(self):
+        await self.pair(self.host, host=True)
+        peer = await self.client()
+        guest = await self.client()
+        response = await guest.post("/api/session", json={}, headers=self.lan_headers)
+        self.assertEqual(response.status, 403)
+        with self.assertRaises(WSServerHandshakeError) as denied:
+            await guest.ws_connect("/ws", headers=self.lan_headers)
+        self.assertEqual(denied.exception.status, 401)
+        response = await self.pair(peer)
+        info = await peer.get("/api/lan-info", headers=self.lan_headers)
+        self.assertNotIn("code", await info.json())
+        await self.pair(guest)
+
+        host_ws, host = await self.socket(self.host, host=True)
+        peer_ws, device = await self.socket(peer)
+        guest_ws, observer = await self.socket(guest)
+        peer_id = device["device_id"]
+        self.assertNotEqual(peer_id, response.cookies[server.SESSION_COOKIE].value)
+        self.assertEqual(set(observer["devices"][0]), {"id", "name", "type", "icon", "online"})
+        await host_ws.send_json({"action": "send_message", "to": peer_id, "content": "private"})
+        self.assertEqual((await self.event(peer_ws, "new_message"))["message"]["content"], "private")
+        self.assertEqual((await self.event(host_ws, "new_message"))["message"]["content"], "private")
+        await host_ws.send_json({"action": "send_message", "to": "all", "content": "shared"})
+        self.assertEqual((await self.event(guest_ws, "new_message"))["message"]["content"], "shared")
+
+        _, reconnected_guest = await self.socket(guest)
+        _, reconnected_peer = await self.socket(peer)
+        self.assertEqual([item["content"] for item in reconnected_guest["history"]], ["shared"])
+        self.assertEqual([item["content"] for item in reconnected_peer["history"]], ["private", "shared"])
+        self.assertNotEqual(host["device_id"], peer_id)
+
+    async def test_file_access_and_confirmed_delete(self):
+        await self.pair(self.host, host=True)
+        peer = await self.client()
+        guest = await self.client()
+        await self.pair(peer)
+        await self.pair(guest)
+        host_ws, _ = await self.socket(self.host, host=True)
+        peer_ws, device = await self.socket(peer)
+
+        content = b"transfer contents" * 65536
+        result = await self.upload(self.host, device["device_id"], io.BytesIO(content))
+        self.assertEqual(result.status, 200, await result.text())
+        entry = (await result.json())["message"]
+        file_id = entry["id"]
+        self.assertNotIn("content", entry)
+        url = f"/api/download/{file_id}"
+        download = await peer.get(url)
+        self.assertEqual(await download.read(), content)
+        self.assertTrue(download.headers["Content-Disposition"].startswith("attachment;"))
+        self.assertIn("%23", download.headers["Content-Disposition"])
+        self.assertEqual((await guest.get(url)).status, 404)
+        self.assertEqual((await peer.get(f"/api/file/{file_id}")).status, 415)
+
+        await peer_ws.send_json({"action": "delete_messages", "ids": [file_id]})
+        self.assertEqual((await self.event(peer_ws, "error"))["request"], "delete_messages")
+        await host_ws.send_json({"action": "delete_messages", "ids": [file_id]})
+        self.assertEqual((await self.event(host_ws, "delete_confirmed"))["ids"], [file_id])
+        self.assertEqual((await self.event(peer_ws, "messages_deleted"))["ids"], [file_id])
+        self.assertEqual((await peer.get(url)).status, 404)
+        self.assertEqual(list((self.root / "uploads").iterdir()), [])
+        self.assertEqual(server.load_json(self.root / "data" / "messages.json", None), [])
+
+    async def test_download_legacy_attachment_after_restart(self):
+        session = (await self.pair(self.host, host=True)).cookies[server.SESSION_COOKIE].value
+        state = self.app[server.STATE]
+        (state.upload_dir / "legacy.txt").write_bytes(b"legacy file")
+        file_id = "abcdefabcdef"
+        state.append_message(server.new_message(
+            state, next(iter(state.devices)), "all", "file", "legacy.txt",
+            id=file_id, filename="旧附件.txt", size=11,
+        ))
+        await self.http.close()
+        restarted = server.create_app(
+            data_dir=self.root / "data", upload_dir=self.root / "uploads", lan_ip="192.168.1.20",
+        )
+        async with TestClient(TestServer(restarted)) as client:
+            response = await client.get(
+                f"/api/download/{file_id}", cookies={server.SESSION_COOKIE: session},
+            )
+            self.assertEqual(response.status, 200)
+            self.assertEqual(await response.read(), b"legacy file")
+
+    async def test_disk_full_releases_failed_upload_and_allows_retry(self):
+        await self.pair(self.host, host=True)
+        upload_id = "a" * 32
+        with patch.object(server.os, "fsync", side_effect=OSError(errno.ENOSPC, "disk full")):
+            first = await self.upload(self.host, "all", upload_id=upload_id)
+            self.assertEqual(first.status, 507, await first.text())
+            self.assertEqual(list((self.root / "uploads").iterdir()), [])
+        second = await self.upload(self.host, "all", upload_id=upload_id)
+        self.assertEqual(second.status, 200, await second.text())
+        third = await self.upload(self.host, "all", b"different", upload_id=upload_id)
+        self.assertEqual(await second.json(), await third.json())
+        self.assertEqual(len(self.app[server.STATE].history), 1)
+        self.assertEqual(len(list((self.root / "uploads").iterdir())), 1)
+
+    async def test_folder_upload_download_and_path_rejection(self):
+        await self.pair(self.host, host=True)
+        peer = await self.client()
+        await self.pair(peer)
+        observer = await self.client()
+        await self.pair(observer)
+        host_ws, host = await self.socket(self.host, host=True)
+        peer_ws, device = await self.socket(peer)
+
+        form = FormData()
+        form.add_field("directory:" + quote("空目录"), "")
+        form.add_field("file:" + quote("子目录/文件 #1.txt", safe=""), b"nested", filename="file")
+        result = await self.host.post(
+            "/api/upload-folder", params={"to": device["device_id"], "name": "资料"}, data=form,
+        )
+        self.assertEqual(result.status, 200, await result.text())
+        entry = (await self.event(peer_ws, "new_message"))["message"]
+        self.assertEqual(entry["folder_name"], "资料")
+        self.assertEqual(entry["filename"], "资料.zip")
+        self.assertEqual(entry["from_id"], host["device_id"])
+        self.assertFalse(entry["preview"])
+        url = f"/api/download/{entry['id']}"
+        self.assertEqual((await observer.get(url)).status, 404)
+        response = await peer.get(url)
+        with zipfile.ZipFile(io.BytesIO(await response.read())) as archive:
+            self.assertTrue(archive.getinfo("资料/空目录/").is_dir())
+            self.assertEqual(archive.read("资料/子目录/文件 #1.txt"), b"nested")
+
+        for paths in (("../escape",), ("a", "a/b"), ("a", "A")):
+            with self.subTest(paths=paths):
+                form = FormData()
+                for path in paths:
+                    form.add_field("file:" + quote(path, safe=""), b"x", filename="file")
+                denied = await self.host.post("/api/upload-folder", params={"name": "资料"}, data=form)
+                self.assertEqual(denied.status, 400, await denied.text())
+        self.assertEqual(len(list((self.root / "uploads").iterdir())), 1)
+        await host_ws.send_json({"action": "delete_messages", "ids": [entry["id"]]})
+        await self.event(host_ws, "delete_confirmed")
+        self.assertEqual((await peer.get(url)).status, 404)
+        self.assertEqual(list((self.root / "uploads").iterdir()), [])
+
+    async def test_interrupted_upload_cleans_up_and_can_retry(self):
+        await self.pair(self.host, host=True)
+        upload_id = "b" * 32
+
+        async def partial_body():
+            yield (b'--test\r\nContent-Disposition: form-data; name="file"; filename="test"\r\n\r\n'
+                   + b"x" * (server.UPLOAD_CHUNK_SIZE * 3))
+            await asyncio.Future()
+
+        pending = asyncio.create_task(self.host.post(
+            "/api/upload", params={"upload_id": upload_id}, data=partial_body(),
+            headers={"Content-Type": "multipart/form-data; boundary=test"},
+        ))
+
+        async def wait_until(predicate):
+            while not predicate():
+                await asyncio.sleep(0.01)
+
+        upload_dir = self.root / "uploads"
+        try:
+            await asyncio.wait_for(wait_until(lambda: any(
+                path.stat().st_size for path in upload_dir.glob("*.part")
+            )), 3)
+            conflict = await self.upload(self.host, "all", upload_id=upload_id)
+            self.assertEqual(conflict.status, 409)
+        finally:
+            pending.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await pending
+        await asyncio.wait_for(wait_until(lambda: not list(upload_dir.iterdir())), 3)
+        self.assertFalse(self.app[server.STATE].history)
+        retry = await self.upload(self.host, "all", upload_id=upload_id)
+        self.assertEqual(retry.status, 200, await retry.text())
+
+    async def test_pairing_codes_are_single_use(self):
+        await self.pair(self.host, host=True)
+        first = await self.client()
+        second = await self.client()
+        info = await (await self.host.get("/api/lan-info")).json()
+        self.assertTrue(info["qr"])
+        for client, expected in ((first, 200), (second, 403)):
+            response = await client.post(
+                "/api/session", json={"code": info["code"]}, headers=self.lan_headers,
+            )
+            self.assertEqual(response.status, expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

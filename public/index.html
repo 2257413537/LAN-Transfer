@@ -11,6 +11,16 @@
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
+  <div id="pairingScreen" class="pairing-screen" hidden>
+    <form id="pairingForm" class="qr-dialog">
+      <h2>配对此设备</h2>
+      <p>请在运行 LAN Transfer 的电脑上点击右上角的二维码，查看「手动连接」下方的 8 位配对码。</p>
+      <label for="pairingCode">配对码</label>
+      <input id="pairingCode" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{8}" maxlength="8" required />
+      <button type="submit">连接</button>
+      <p id="pairingError" role="status"></p>
+    </form>
+  </div>
   <div id="app" class="app">
     <!-- Top: device tabs -->
     <div class="top-bar" id="topBar">
@@ -37,21 +47,35 @@
             <p>Select a device tab to start</p>
           </div>
         </div>
-        <div class="chat-input-bar">
-          <div class="emoji-wrapper">
-            <button id="emojiBtn" class="icon-btn" title="Emoji">
-              <span class="material-icons-round">emoji_emotions</span>
-            </button>
-            <div id="emojiPicker" class="emoji-picker hidden"></div>
+        <div class="chat-composer">
+          <div id="attachmentDraft" class="attachment-draft hidden">
+            <p id="attachmentStatus" class="attachment-status" role="status"></p>
+            <ul id="attachmentList" class="attachment-list" aria-label="待发送附件"></ul>
           </div>
-          <label class="icon-btn" title="Send file">
-            <span class="material-icons-round">attach_file</span>
+          <div class="chat-input-bar">
+            <div class="emoji-wrapper">
+              <button id="emojiBtn" class="icon-btn" title="Emoji">
+                <span class="material-icons-round">emoji_emotions</span>
+              </button>
+              <div id="emojiPicker" class="emoji-picker hidden"></div>
+            </div>
+            <button id="fileBtn" type="button" class="icon-btn" title="选文件" aria-label="选文件">
+              <span class="material-icons-round" aria-hidden="true">attach_file</span>
+            </button>
+            <button id="folderBtn" type="button" class="icon-btn hidden" title="选文件夹" aria-label="选文件夹">
+              <span class="material-icons-round" aria-hidden="true">folder_open</span>
+            </button>
             <input type="file" id="fileInput" hidden multiple />
-          </label>
-          <input type="text" id="msgInput" class="msg-input" placeholder="Type a message..." maxlength="2000" />
-          <button id="sendBtn" class="icon-btn send-btn" title="Send">
-            <span class="material-icons-round">send</span>
-          </button>
+            <input type="file" id="folderInput" hidden webkitdirectory />
+            <input type="text" id="msgInput" class="msg-input" placeholder="Type a message..." maxlength="2000" />
+            <button id="sendBtn" class="icon-btn send-btn" title="发送" aria-label="发送">
+              <span class="material-icons-round" aria-hidden="true">send</span>
+            </button>
+          </div>
+        </div>
+        <div id="fileDropOverlay" class="file-drop-overlay hidden" aria-hidden="true">
+          <span class="material-icons-round">drive_folder_upload</span>
+          <span>松手添加文件或文件夹</span>
         </div>
         <div id="selectActionBar" class="select-action-bar hidden">
           <div class="select-bar-left">

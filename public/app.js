@@ -1,10 +1,12 @@
-﻿"use strict";
+"use strict";
 
 // 鈹€鈹€鈹€ State 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 let ws = null;
-let kicked = false;
-let myToken = localStorage.getItem("lan-transfer-token") || "";
 let myDeviceId = null;
+let pendingDelete = false;
+let isHost = false;
+let initialPairCode = new URLSearchParams(location.hash.slice(1)).get("pair") || "";
+if (initialPairCode) history.replaceState(null, "", location.pathname + location.search);
 let devices = {};
 let allHistory = [];
 let selectedDeviceId = "all";
@@ -17,6 +19,11 @@ let fileSortBy = "time";
 let fileSortDir = "desc";
 let selectMode = false;
 let selectedMessages = new Set();
+const attachmentDrafts = new Map();
+const attachmentReads = new Map();
+let uploadQueue = Promise.resolve();
+let filePickerTarget = "all";
+let folderPickerTarget = "all";
 
 // 鈹€鈹€鈹€ DOM 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 const $ = (s) => document.querySelector(s);
@@ -30,7 +37,14 @@ const fileOrgEl      = $("#fileOrganizer");
 const chatMessages   = $("#chatMessages");
 const msgInput       = $("#msgInput");
 const sendBtn        = $("#sendBtn");
+const fileBtn        = $("#fileBtn");
 const fileInput      = $("#fileInput");
+const folderBtn      = $("#folderBtn");
+const folderInput    = $("#folderInput");
+const attachmentDraft = $("#attachmentDraft");
+const attachmentList = $("#attachmentList");
+const attachmentStatus = $("#attachmentStatus");
+const fileDropOverlay = $("#fileDropOverlay");
 const emojiBtn       = $("#emojiBtn");
 const emojiPicker    = $("#emojiPicker");
 const toastEl        = $("#toast");
@@ -41,7 +55,7 @@ const selectAllBtn       = $("#selectAllBtn");
 const copySelectedBtn    = $("#copySelectedBtn");
 const downloadSelectedBtn = $("#downloadSelectedBtn");
 const deleteSelectedBtn  = $("#deleteSelectedBtn");
-const chatInputBar       = document.querySelector(".chat-input-bar");
+const chatComposer       = $(".chat-composer");
 
 // 鈹€鈹€鈹€ Helpers 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 function showToast(text, ms) {
@@ -51,7 +65,6 @@ function showToast(text, ms) {
   clearTimeout(showToast._t);
   showToast._t = setTimeout(function() { toastEl.classList.add("hidden"); }, ms);
 }
-function escHtml(s) { var el = document.createElement("span"); el.textContent = s || ""; return el.innerHTML; }
 function formatSize(b) { if (!b) return ""; if (b < 1024) return b + " B"; if (b < 1048576) return (b / 1024).toFixed(1) + " KB"; if (b < 1073741824) return (b / 1048576).toFixed(1) + " MB"; return (b / 1073741824).toFixed(2) + " GB"; }
 function formatTime(iso) { var d = new Date(iso); var h = String(d.getHours()).padStart(2, "0"), m = String(d.getMinutes()).padStart(2, "0"); var now = new Date(); if (d.toDateString() === now.toDateString()) return h + ":" + m; return (d.getMonth() + 1) + "/" + d.getDate() + " " + h + ":" + m; }
 function formatTimeShort(iso) { if (!iso) return ""; var d = new Date(iso); var h = String(d.getHours()).padStart(2, "0"), m = String(d.getMinutes()).padStart(2, "0"); if (d.toDateString() === new Date().toDateString()) return h + ":" + m; return (d.getMonth() + 1) + "/" + d.getDate(); }
@@ -114,12 +127,39 @@ var EMOJIS = [
 // 鈹€鈹€鈹€ Connect 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 
 // --- Lightbox ---
-function openLightbox(src) {
+function node(tag, className, text) {
+  var element = document.createElement(tag);
+  if (className) element.className = className;
+  if (text !== undefined) element.textContent = text;
+  return element;
+}
+
+function iconNode(name, className) {
+  var icon = node("span", "material-icons-round" + (className ? " " + className : ""), name);
+  icon.setAttribute("aria-hidden", "true");
+  return icon;
+}
+
+function fileUrl(message, preview) {
+  return "/api/" + (preview ? "file/" : "download/") + encodeURIComponent(message.id);
+}
+
+function downloadLink(message, className) {
+  var link = node("a", className);
+  link.href = fileUrl(message, false);
+  link.download = message.filename || "";
+  link.title = message.folder_name ? "下载 ZIP · " + message.filename : message.filename || "Download";
+  return link;
+}
+
+function openLightbox(src, filename) {
   if (selectMode) return;
-  var overlay = document.createElement("div");
-  overlay.className = "lightbox-overlay";
+  var overlay = node("div", "lightbox-overlay");
   overlay.id = "lightbox";
-  overlay.innerHTML = '<img src="' + src + '" />';
+  var image = node("img");
+  image.src = src;
+  image.alt = filename;
+  overlay.appendChild(image);
   overlay.addEventListener("click", function(e) {
     if (e.target === overlay) closeLightbox();
   });
@@ -133,54 +173,122 @@ function closeLightbox() {
 }
 function lightboxEsc(e) { if (e.key === "Escape") closeLightbox(); }
 
-function connect() {
-  kicked = false;
-  var proto = location.protocol === "https:" ? "wss:" : "ws:";
-  ws = new WebSocket(proto + "//" + location.host + "/ws");
-  ws.onopen = function() {
-    ws.send(JSON.stringify({ action: "register", token: myToken, ua: navigator.userAgent }));
-  };
-  ws.onmessage = function(ev) {
-    try { handleServerMessage(JSON.parse(ev.data)); } catch (err) { console.error("WS message error:", err); }
-  };
-  ws.onclose = function() { if (!kicked) setTimeout(connect, 2000); };
-  ws.onerror = function() {};
+const pairingScreen = $("#pairingScreen");
+const pairingForm = $("#pairingForm");
+const pairingCode = $("#pairingCode");
+const pairingError = $("#pairingError");
+
+async function connect(code) {
+  try {
+    var response = await fetch("/api/session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        code: code || "",
+        legacy_id: localStorage.getItem("lan-transfer-token") || ""
+      })
+    });
+    if (response.status === 403) {
+      pairingScreen.hidden = false;
+      pairingError.textContent = code ? "配对码无效或已过期，请在主机上重新打开二维码。" : "";
+      pairingCode.focus();
+      return;
+    }
+    if (!response.ok) throw new Error("Session unavailable");
+    pairingScreen.hidden = true;
+    var proto = location.protocol === "https:" ? "wss:" : "ws:";
+    var connection = new WebSocket(proto + "//" + location.host + "/ws");
+    ws = connection;
+    connection.onmessage = function(ev) {
+      try { handleServerMessage(JSON.parse(ev.data)); } catch (err) { console.error("WS message error:", err); }
+    };
+    connection.onclose = function() {
+      if (ws !== connection) return;
+      ws = null;
+      myDeviceId = null;
+      if (pendingDelete) showToast("连接中断，正在重新同步删除结果");
+      pendingDelete = false;
+      renderSelectBar();
+      setTimeout(connect, 2000);
+    };
+  } catch (error) {
+    if (code) {
+      pairingScreen.hidden = false;
+      pairingError.textContent = "连接失败，请确认主机正在运行后重试。";
+    } else {
+      setTimeout(connect, 2000);
+    }
+  }
 }
 
-// 鈹€鈹€鈹€ Handle server messages 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
+pairingForm.addEventListener("submit", async function(event) {
+  event.preventDefault();
+  var button = pairingForm.querySelector("button");
+  button.disabled = true;
+  try {
+    await connect(pairingCode.value.trim());
+  } finally {
+    button.disabled = false;
+  }
+});
+
+function readyToSend() {
+  return myDeviceId && ws && ws.readyState === WebSocket.OPEN;
+}
+
 function handleServerMessage(data) {
   switch (data.action) {
     case "registered":
-      myToken = data.token;
       myDeviceId = data.device_id;
-      localStorage.setItem("lan-transfer-token", data.token);
+      isHost = data.host;
+      localStorage.removeItem("lan-transfer-token");
       devices = {};
       data.devices.forEach(function(d) { devices[d.id] = d; });
       allHistory = data.history || [];
+      var visibleIds = new Set(allHistory.map(function(item) { return item.id; }));
+      selectedMessages = new Set(Array.from(selectedMessages).filter(function(id) { return visibleIds.has(id); }));
+      if (selectedDeviceId !== "all" && !devices[selectedDeviceId]) selectedDeviceId = "all";
+      attachmentDrafts.forEach(function(_, target) {
+        if (target !== "all" && !devices[target]) discardAttachmentDraft(target);
+      });
       renderDeviceTabs();
       renderCalendar();
       renderFileOrganizer();
       renderChat();
+      renderAttachments();
       break;
     case "device_update":
       devices[data.device.id] = data.device;
       renderDeviceTabs();
       break;
     case "new_message":
+      if (allHistory.some(function(item) { return item.id === data.message.id; })) break;
       allHistory.push(data.message);
       renderDeviceTabs();
       renderCalendar();
       renderFileOrganizer();
-      if (!searchQuery) renderChat();
-      break;
-    case "kicked":
-      kicked = true;
-      showToast("This device connected elsewhere");
+      renderChat();
       break;
     case "device_deleted":
       delete devices[data.device_id];
+      discardAttachmentDraft(data.device_id);
       if (selectedDeviceId === data.device_id) { selectedDeviceId = "all"; renderChat(); }
       renderDeviceTabs();
+      renderAttachments();
+      break;
+    case "delete_confirmed":
+      pendingDelete = false;
+      selectedMessages.clear();
+      if (selectMode) toggleSelectMode();
+      renderSelectBar();
+      showToast("已删除 " + data.ids.length + " 项");
+      break;
+    case "error":
+      if (data.request === "delete_messages") {
+        pendingDelete = false;
+        renderSelectBar();
+      }
+      showToast(data.message);
       break;
     case "messages_deleted":
       var delIds = new Set(data.ids || []);
@@ -196,31 +304,41 @@ function handleServerMessage(data) {
 
 // 鈹€鈹€鈹€ Device tabs 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 function renderDeviceTabs() {
-  var online = [], offline = [];
-  Object.values(devices).forEach(function(d) {
-    if (d.id === myDeviceId) return;
-    (d.online ? online : offline).push(d);
-  });
+  function appendTab(parent, device) {
+    var tab = node("div", "tab" + (selectedDeviceId === device.id ? " active" : ""));
+    tab.dataset.id = device.id;
+    tab.append(iconNode(device.icon), document.createTextNode(" " + device.name));
+    if (device.id !== "all") {
+      tab.appendChild(node("span", "tab-dot " + (device.online ? "online" : "offline")));
+      if (isHost && !device.online) {
+        var remove = node("span", "tab-delete");
+        remove.dataset.delid = device.id;
+        remove.title = "Remove";
+        remove.appendChild(iconNode("close"));
+        tab.appendChild(remove);
+      }
+    }
+    parent.appendChild(tab);
+  }
 
-  var html = '<div class="tab' + (selectedDeviceId === "all" ? " active" : "") + '" data-id="all"><span class="material-icons-round">devices_all</span> All</div>';
-  online.forEach(function(d) {
-    html += '<div class="tab' + (selectedDeviceId === d.id ? " active" : "") + '" data-id="' + d.id + '"><span class="material-icons-round">' + (d.icon || "devices") + '</span> ' + escHtml(d.name) + ' <span class="tab-dot online"></span></div>';
-  });
-  offline.forEach(function(d) {
-    html += '<div class="tab' + (selectedDeviceId === d.id ? " active" : "") + '" data-id="' + d.id + '"><span class="material-icons-round">' + (d.icon || "devices") + '</span> ' + escHtml(d.name) + ' <span class="tab-dot offline"></span><span class="tab-delete" data-delid="' + d.id + '" title="Remove"><span class="material-icons-round">close</span></span></div>';
-  });
-  deviceTabsEl.innerHTML = html;
-
-  // event delegation is bound once in init; no per-element listeners needed
+  var fragment = document.createDocumentFragment();
+  appendTab(fragment, { id: "all", icon: "devices_all", name: "All" });
+  Object.values(devices)
+    .filter(function(device) { return device.id !== myDeviceId; })
+    .sort(function(a, b) { return Number(b.online) - Number(a.online); })
+    .forEach(function(device) { appendTab(fragment, device); });
+  deviceTabsEl.replaceChildren(fragment);
 }
 
-// 鈹€鈹€鈹€ Chat rendering 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 function getFilteredMessages() {
   var msgs;
   if (selectedDeviceId === "all") {
     msgs = allHistory.slice();
   } else {
-    msgs = allHistory.filter(function(m) { return m.from_id === selectedDeviceId; });
+    msgs = allHistory.filter(function(m) {
+      return (m.from_id === selectedDeviceId && m.to_id === myDeviceId) ||
+        (m.from_id === myDeviceId && m.to_id === selectedDeviceId);
+    });
   }
   if (searchQuery) {
     var q = searchQuery.toLowerCase();
@@ -236,46 +354,82 @@ function getFilteredMessages() {
 
 function renderChat() {
   var msgs = getFilteredMessages();
-  var html = "";
+  var fragment = document.createDocumentFragment();
 
-  if (searchQuery) {
-    html += '<div class="search-banner">Found ' + msgs.length + ' results for "' + escHtml(searchQuery) + '" <button onclick="clearSearch()">Clear</button></div>';
+  function addBanner(text, buttonText, onClick) {
+    var banner = node("div", "search-banner", text + " ");
+    var button = node("button", "", buttonText);
+    button.addEventListener("click", onClick);
+    banner.appendChild(button);
+    fragment.appendChild(banner);
   }
-  if (selectedDate) {
-    html += '<div class="search-banner">Showing: ' + dateKey(selectedDate) + ' <button onclick="clearDateFilter()">Show all</button></div>';
-  }
+
+  if (searchQuery) addBanner('Found ' + msgs.length + ' results for "' + searchQuery + '"', "Clear", window.clearSearch);
+  if (selectedDate) addBanner("Showing: " + dateKey(selectedDate), "Show all", window.clearDateFilter);
 
   var lastDate = "";
-  msgs.forEach(function(m) {
-    var d = new Date(m.timestamp);
-    var ds = d.toLocaleDateString("zh-CN");
-    if (ds !== lastDate) { html += '<div class="date-sep">' + ds + '</div>'; lastDate = ds; }
-
-    var isSelf = m.from_id === myDeviceId;
-    var cls = isSelf ? "self" : "other";
-    var sender = isSelf ? "You" : (devices[m.from_id] ? devices[m.from_id].name : (m.from_name || "Device"));
-    var icon = isSelf ? "person" : (devices[m.from_id] ? devices[m.from_id].icon : "devices");
-    var checkHtml = selectMode ? '<div class="msg-checkbox"><input type="checkbox" class="msg-check-input" data-id="' + m.id + '"' + (selectedMessages.has(m.id) ? " checked" : "") + ' /></div>' : '';
-    var rowOpen = '<div class="msg-row ' + cls + '" data-msg-id="' + m.id + '">' + checkHtml;
-
-    if (m.type === "file") {
-      var cat = getFileType(m.filename);
-      if (cat === "img") {
-        html += rowOpen + '<div class="msg-avatar-sm"><span class="material-icons-round">' + icon + '</span></div><div><div class="image-bubble" onclick="openLightbox(\'/api/file/' + m.content + '\')"><img src="/api/file/' + m.content + '" alt="' + escHtml(m.filename) + '" loading="lazy" /></div><div class="msg-time">' + sender + ' \u00B7 ' + formatTime(m.timestamp) + '</div></div></div>';
-      } else {
-        var fileIcon = FILE_CAT_ICONS[cat] || "insert_drive_file";
-        html += rowOpen + '<div class="msg-avatar-sm"><span class="material-icons-round">' + icon + '</span></div><div><div class="file-card" onclick="window.open(\'/api/download/' + m.content + '\')"><span class="material-icons-round file-icon">' + fileIcon + '</span><div class="file-meta"><div class="file-name">' + escHtml(m.filename) + '</div><div class="file-size">' + formatSize(m.size) + '</div></div><span class="material-icons-round file-download">download</span></div><div class="msg-time">' + sender + ' \u00B7 ' + formatTime(m.timestamp) + '</div></div></div>';
-      }
-    } else {
-      html += rowOpen + '<div class="msg-avatar-sm"><span class="material-icons-round">' + icon + '</span></div><div><div class="msg-bubble">' + escHtml(m.content) + '</div><div class="msg-time">' + sender + ' \u00B7 ' + formatTime(m.timestamp) + '</div></div></div>';
+  msgs.forEach(function(message) {
+    var date = new Date(message.timestamp).toLocaleDateString("zh-CN");
+    if (date !== lastDate) {
+      fragment.appendChild(node("div", "date-sep", date));
+      lastDate = date;
     }
+
+    var self = message.from_id === myDeviceId;
+    var device = devices[message.from_id];
+    var name = self ? "You" : (device ? device.name : message.from_name || "Device");
+    var row = node("div", "msg-row " + (self ? "self" : "other"));
+    row.dataset.msgId = message.id;
+    if (selectMode) {
+      var checkbox = node("input", "msg-check-input");
+      checkbox.type = "checkbox";
+      checkbox.dataset.id = message.id;
+      checkbox.checked = selectedMessages.has(message.id);
+      var checkboxWrap = node("div", "msg-checkbox");
+      checkboxWrap.appendChild(checkbox);
+      row.appendChild(checkboxWrap);
+    }
+    var avatar = node("div", "msg-avatar-sm");
+    avatar.appendChild(iconNode(self ? "person" : (device ? device.icon : "devices")));
+    row.appendChild(avatar);
+
+    var body = node("div");
+    if (message.type !== "file") {
+      body.appendChild(node("div", "msg-bubble", message.content));
+    } else if (message.preview) {
+      var bubble = node("div", "image-bubble");
+      var image = node("img");
+      image.src = fileUrl(message, true);
+      image.alt = message.filename;
+      image.loading = "lazy";
+      bubble.appendChild(image);
+      bubble.addEventListener("click", function() { openLightbox(image.src, message.filename); });
+      body.appendChild(bubble);
+    } else {
+      var category = getFileType(message.filename);
+      var card = downloadLink(message, "file-card");
+      var meta = node("div", "file-meta");
+      var description = message.folder_name ? "文件夹 · ZIP · " : "";
+      meta.append(node("div", "file-name", message.folder_name || message.filename),
+        node("div", "file-size", description + (formatSize(message.size) || "0 B")));
+      card.append(iconNode(message.folder_name ? "folder_zip" : FILE_CAT_ICONS[category], "file-icon"),
+        meta, iconNode("download", "file-download"));
+      card.addEventListener("click", function(event) { if (selectMode) event.preventDefault(); });
+      body.appendChild(card);
+    }
+    body.appendChild(node("div", "msg-time", name + " · " + formatTime(message.timestamp)));
+    row.appendChild(body);
+    fragment.appendChild(row);
   });
 
   if (!msgs.length && !searchQuery && !selectedDate) {
-    html = '<div class="empty-state" style="flex:1"><span class="material-icons-round">chat_bubble_outline</span><p>No messages yet</p></div>';
+    var empty = node("div", "empty-state");
+    empty.style.flex = "1";
+    empty.append(iconNode("chat_bubble_outline"), node("p", "", "No messages yet"));
+    fragment.appendChild(empty);
   }
 
-  chatMessages.innerHTML = html;
+  chatMessages.replaceChildren(fragment);
   if (selectMode) {
     chatMessages.classList.add("select-mode");
   } else {
@@ -429,38 +583,35 @@ function renderFileOrganizer() {
   h += LT + "button class='fo-dir-btn' data-dir-toggle title='\u6392\u5E8F\u65B9\u5411'>" + LT + "span class='material-icons-round'>" + (fileSortDir === "asc" ? "arrow_upward" : "arrow_downward") + LT + "/span>" + LT + "/button>";
   h += LT + "/div>";
 
-  // File list
-  h += LT + "div class='fo-list'>";
-  if (!files.length) {
-    h += LT + "div class='fo-empty'>\u6682\u65E0\u6587\u4EF6" + LT + "/div>";
-  } else {
-    files.forEach(function(m) {
-      var cat = getFileType(m.filename);
-      var icon = FILE_CAT_ICONS[cat] || "insert_drive_file";
-      h += LT + "div class='fo-item' data-download='" + m.content + "'>";
-      h += LT + "span class='material-icons-round fo-item-icon " + cat + "'>" + icon + LT + "/span>";
-      h += LT + "div class='fo-item-meta'>" + LT + "div class='fo-item-name' title='" + escHtml(m.filename) + "'>" + escHtml(m.filename) + LT + "/div>";
-      h += LT + "div class='fo-item-info'>" + formatSize(m.size) + (m.from_name ? " \u00B7 " + escHtml(m.from_name) : "") + " \u00B7 " + formatTimeShort(m.timestamp) + LT + "/div>" + LT + "/div>";
-      h += LT + "span class='material-icons-round fo-item-dl'>download" + LT + "/span>";
-      h += LT + "/div>";
-    });
-  }
-  h += LT + "/div>";
-
   fileOrgEl.innerHTML = h;
+  var list = node("div", "fo-list");
+  if (!files.length) list.appendChild(node("div", "fo-empty", "暂无文件"));
+  files.forEach(function(message) {
+    var category = getFileType(message.filename);
+    var item = downloadLink(message, "fo-item");
+    var meta = node("div", "fo-item-meta");
+    var description = [message.folder_name ? "文件夹 · ZIP" : "", formatSize(message.size), message.from_name, formatTimeShort(message.timestamp)]
+      .filter(Boolean).join(" · ");
+    meta.append(node("div", "fo-item-name", message.folder_name || message.filename), node("div", "fo-item-info", description));
+    item.append(iconNode(message.folder_name ? "folder_zip" : FILE_CAT_ICONS[category], "fo-item-icon " + category),
+      meta, iconNode("download", "fo-item-dl"));
+    list.appendChild(item);
+  });
+  fileOrgEl.appendChild(list);
 }
 
 // 鈹€鈹€鈹€ Send message 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 
 // --- Select mode functions ---
 function renderSelectBar() {
+  deleteSelectedBtn.disabled = pendingDelete;
   if (!selectMode) {
     selectActionBar.classList.add("hidden");
-    if (chatInputBar) chatInputBar.style.display = "";
+    chatComposer.classList.remove("hidden");
     return;
   }
   selectActionBar.classList.remove("hidden");
-  if (chatInputBar) chatInputBar.style.display = "none";
+  chatComposer.classList.add("hidden");
   selectCountEl.textContent = "\u5df2\u9009 " + selectedMessages.size + " \u9879";
 }
 
@@ -514,7 +665,10 @@ function downloadSelected() {
   allHistory.forEach(function(m) {
     if (!selectedMessages.has(m.id)) return;
     if (m.type === "file") {
-      window.open("/api/download/" + m.content);
+      var link = downloadLink(m);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
       count++;
     }
   });
@@ -529,57 +683,283 @@ function deleteSelected() {
   var ids = Array.from(selectedMessages);
   if (!ids.length) { showToast("\u672a\u9009\u4e2b\u4efb\u4f55\u5185\u5bb9"); return; }
   if (!confirm("\u786e\u5b9a\u5220\u9664\u5df2\u9009\u7684 " + ids.length + " \u9879\u5185\u5bb9\uff1f")) return;
-  var idSet = new Set(ids);
-  allHistory = allHistory.filter(function(m) { return !idSet.has(m.id); });
-  selectedMessages.clear();
-  selectMode = false;
-  selectBtn.classList.remove("active");
-  renderChat();
-  renderFileOrganizer();
-  renderCalendar();
-  showToast("\u5df2\u5220\u9664 " + ids.length + " \u9879");
-  if (ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify({ action: "delete_messages", ids: ids }));
-  }
+  if (pendingDelete) return;
+  if (!readyToSend()) { showToast("尚未连接，请稍后重试"); return; }
+  pendingDelete = true;
+  renderSelectBar();
+  ws.send(JSON.stringify({ action: "delete_messages", ids: ids }));
 }
 
 function sendMessage() {
-  var text = msgInput.value.trim();
-  if (!text || !ws || ws.readyState !== WebSocket.OPEN) return;
-  ws.send(JSON.stringify({ action: "send_message", to: selectedDeviceId, content: text }));
-  msgInput.value = "";
-}
-
-// 鈹€鈹€鈹€ File upload 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
-function uploadFiles(files) {
-  if (!files.length) return;
-  var i = 0;
-  function next() {
-    if (i >= files.length) { fileInput.value = ""; return; }
-    var file = files[i++];
-    var prog = showUploadProgress(file.name);
-    var form = new FormData();
-    form.append("file", file);
-    fetch("/api/upload?token=" + myToken + "&to=" + selectedDeviceId, { method: "POST", body: form })
-      .then(function(resp) {
-        if (!resp.ok) throw new Error("fail");
-        return resp.json();
-      })
-      .then(function() { showToast(file.name + " sent"); })
-      .catch(function() { showToast("Failed: " + file.name); })
-      .finally(function() { prog.remove(); next(); });
+  const target = selectedDeviceId;
+  const text = msgInput.value.trim();
+  const attachments = (attachmentDrafts.get(target) || []).filter(function(item) {
+    return item.status === "ready" || item.status === "error";
+  });
+  if (attachmentReads.has(target) || (!text && !attachments.length)) return;
+  if (!readyToSend()) { showToast("尚未连接，请稍后重试"); return; }
+  if (text) {
+    ws.send(JSON.stringify({ action: "send_message", to: target, content: text }));
+    msgInput.value = "";
   }
-  next();
+  if (attachments.length) queueAttachments(target, attachments);
 }
 
-function showUploadProgress(name) {
-  var div = document.createElement("div");
-  div.className = "upload-progress";
-  div.innerHTML = '<span class="material-icons-round">sync</span><span>Uploading: ' + escHtml(name) + '</span>';
-  chatMessages.appendChild(div);
-  chatMessages.scrollTop = chatMessages.scrollHeight;
-  return div;
+function addAttachments(target, items) {
+  if (target !== "all" && !devices[target]) {
+    items.forEach(discardNativeSelection);
+    return;
+  }
+  if (!items.length) return;
+  for (const item of items) {
+    item.uploadId = Array.from(crypto.getRandomValues(new Uint8Array(16)), function(byte) {
+      return byte.toString(16).padStart(2, "0");
+    }).join("");
+    item.status = "ready";
+  }
+  attachmentDrafts.set(target, (attachmentDrafts.get(target) || []).concat(items));
+  if (target === selectedDeviceId) renderAttachments();
 }
+
+function discardNativeSelection(item) {
+  if (item.selection) {
+    window.pywebview.api.discard_folder(item.selection).catch(function(error) { console.error(error); });
+  }
+}
+
+function discardAttachmentDraft(target) {
+  (attachmentDrafts.get(target) || []).forEach(discardNativeSelection);
+  attachmentDrafts.delete(target);
+}
+
+function removeAttachment(target, item) {
+  const items = (attachmentDrafts.get(target) || []).filter(function(other) { return other !== item; });
+  if (items.length) attachmentDrafts.set(target, items);
+  else attachmentDrafts.delete(target);
+  if (target === selectedDeviceId) renderAttachments();
+}
+
+function renderAttachments() {
+  const target = selectedDeviceId;
+  const items = attachmentDrafts.get(target) || [];
+  const reading = attachmentReads.has(target);
+  const fragment = document.createDocumentFragment();
+  for (const item of items) {
+    const busy = item.status === "queued" || item.status === "uploading";
+    const row = node("li", "attachment-item");
+    const name = node("span", "attachment-name", item.name);
+    name.title = item.name;
+    let detail = item.folder ? "文件夹" : formatSize(item.file.size) || "0 B";
+    if (item.status === "queued") detail = "等待上传";
+    if (item.status === "uploading") detail = "正在上传…";
+    if (item.status === "error") detail = item.error;
+    const status = node("span", "attachment-detail" + (item.status === "error" ? " attachment-error" : ""), detail);
+    status.title = detail;
+    row.append(iconNode(item.folder ? "folder" : "attach_file"), name, status);
+
+    if (item.status === "error") {
+      const retry = node("button", "attachment-retry", "重试");
+      retry.type = "button";
+      retry.setAttribute("aria-label", "重试 " + item.name);
+      retry.addEventListener("click", function() {
+        if (!readyToSend()) { showToast("尚未连接，请稍后重试"); return; }
+        queueAttachments(target, [item]);
+      });
+      row.appendChild(retry);
+    }
+    if (!busy) {
+      const remove = node("button", "attachment-remove");
+      remove.type = "button";
+      remove.title = "移除 " + item.name;
+      remove.setAttribute("aria-label", remove.title);
+      remove.appendChild(iconNode("close"));
+      remove.addEventListener("click", function() {
+        discardNativeSelection(item);
+        removeAttachment(target, item);
+      });
+      row.appendChild(remove);
+    }
+    fragment.appendChild(row);
+  }
+  attachmentList.replaceChildren(fragment);
+  attachmentStatus.textContent = reading ? "正在读取附件…" : "";
+  attachmentStatus.classList.toggle("hidden", !reading);
+  attachmentDraft.classList.toggle("hidden", !items.length && !reading);
+  sendBtn.disabled = reading;
+}
+
+async function uploadAttachment(target, item) {
+  const query = new URLSearchParams({ to: target, upload_id: item.uploadId });
+  const url = item.folder ? "/api/upload-folder" : "/api/upload";
+  let body;
+  if (item.selection) {
+    query.set("selection", item.selection);
+  } else {
+    body = new FormData();
+    if (item.folder) {
+      query.set("name", item.name);
+      for (const entry of item.entries) {
+        // A multipart filename can drop directory components in transit.
+        const path = encodeURIComponent(entry.path);
+        if (entry.file) body.append("file:" + path, entry.file);
+        else body.append("directory:" + path, "");
+      }
+    } else {
+      body.append("file", item.file);
+    }
+  }
+  let response;
+  try {
+    response = await fetch(url + "?" + query, { method: "POST", body: body });
+  } catch (error) {
+    throw new Error("连接中断，请重试", { cause: error });
+  }
+  if (!response.ok) throw new Error((await response.text()) || "上传失败");
+  return (await response.json()).message;
+}
+
+function queueAttachments(target, items) {
+  items.forEach(function(item) { item.status = "queued"; });
+  if (target === selectedDeviceId) renderAttachments();
+  uploadQueue = uploadQueue.then(async function() {
+    for (const item of items) {
+      if (!(attachmentDrafts.get(target) || []).includes(item)) continue;
+      item.status = "uploading";
+      if (target === selectedDeviceId) renderAttachments();
+      try {
+        const message = await uploadAttachment(target, item);
+        handleServerMessage({ action: "new_message", message: message });
+        removeAttachment(target, item);
+      } catch (error) {
+        item.status = "error";
+        item.error = error.message || "上传失败，请重试";
+        if (target === selectedDeviceId) renderAttachments();
+      }
+    }
+  });
+}
+
+async function readAttachments(target, read) {
+  attachmentReads.set(target, (attachmentReads.get(target) || 0) + 1);
+  if (target === selectedDeviceId) renderAttachments();
+  try {
+    await read();
+  } catch (error) {
+    console.error(error);
+    showToast("无法读取所选附件，请重新选择");
+  } finally {
+    const remaining = attachmentReads.get(target) - 1;
+    if (remaining) attachmentReads.set(target, remaining);
+    else attachmentReads.delete(target);
+    if (target === selectedDeviceId) renderAttachments();
+  }
+}
+
+function readEntryFile(entry) {
+  return new Promise(function(resolve, reject) { entry.file(resolve, reject); });
+}
+
+async function readFolderEntry(folder) {
+  const entries = [];
+  async function readDirectory(directory, parent) {
+    const reader = directory.createReader();
+    while (true) {
+      const children = await new Promise(function(resolve, reject) { reader.readEntries(resolve, reject); });
+      if (!children.length) return;
+      for (const child of children) {
+        const path = parent ? parent + "/" + child.name : child.name;
+        if (child.isDirectory) {
+          entries.push({ path: path });
+          await readDirectory(child, path);
+        } else if (child.isFile) {
+          entries.push({ path: path, file: await readEntryFile(child) });
+        }
+      }
+    }
+  }
+  await readDirectory(folder, "");
+  return { name: folder.name, entries: entries, folder: true };
+}
+
+function foldersFromFiles(files) {
+  const folders = new Map();
+  for (const file of files) {
+    const path = file.webkitRelativePath;
+    const slash = path.indexOf("/");
+    if (slash < 1) throw new Error("文件夹相对路径不可用");
+    const name = path.slice(0, slash);
+    if (!folders.has(name)) folders.set(name, { name: name, entries: [], folder: true });
+    folders.get(name).entries.push({ path: path.slice(slash + 1), file: file });
+  }
+  return Array.from(folders.values());
+}
+
+function captureDrop(transfer) {
+  const items = Array.from(transfer.items || []).filter(function(item) { return item.kind === "file"; });
+  if (!items.length) return Array.from(transfer.files, function(file) { return { file: file }; });
+  return items.map(function(item) {
+    const getEntry = item.getAsEntry || item.webkitGetAsEntry;
+    const entry = getEntry && getEntry.call(item);
+    return entry ? { entry: entry } : { file: item.getAsFile() };
+  });
+}
+
+function isFileDrag(event) {
+  return event.dataTransfer && Array.from(event.dataTransfer.types || []).includes("Files");
+}
+
+let fileDragDepth = 0;
+function clearFileDrop() {
+  fileDragDepth = 0;
+  fileDropOverlay.classList.add("hidden");
+}
+
+document.addEventListener("dragenter", function(event) {
+  if (!isFileDrag(event)) return;
+  event.preventDefault();
+  fileDragDepth++;
+  if (pairingScreen.hidden && !selectMode) fileDropOverlay.classList.remove("hidden");
+});
+
+document.addEventListener("dragover", function(event) {
+  if (!isFileDrag(event)) return;
+  event.preventDefault();
+  const canDrop = pairingScreen.hidden && !selectMode;
+  event.dataTransfer.dropEffect = canDrop ? "copy" : "none";
+  fileDropOverlay.classList.toggle("hidden", !canDrop);
+});
+
+document.addEventListener("dragleave", function() {
+  if (fileDragDepth > 0) fileDragDepth--;
+  if (!fileDragDepth) clearFileDrop();
+});
+window.addEventListener("blur", clearFileDrop);
+
+document.addEventListener("drop", function(event) {
+  clearFileDrop();
+  if (!isFileDrag(event) && !(event.dataTransfer && event.dataTransfer.files.length)) return;
+  event.preventDefault();
+  if (!pairingScreen.hidden || selectMode) return;
+  const target = selectedDeviceId;
+  const items = captureDrop(event.dataTransfer);
+  readAttachments(target, async function() {
+    const attachments = [];
+    for (const item of items) {
+      try {
+        if (item.entry && item.entry.isDirectory) {
+          attachments.push(await readFolderEntry(item.entry));
+        } else {
+          const file = item.entry ? await readEntryFile(item.entry) : item.file;
+          if (file) attachments.push({ name: file.name, file: file });
+        }
+      } catch (error) {
+        console.error(error);
+        showToast("无法读取拖入的附件 · " + item.entry.name);
+      }
+    }
+    addAttachments(target, attachments);
+  });
+});
 
 // 鈹€鈹€鈹€ Emoji picker 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 function initEmojiPicker() {
@@ -620,8 +1000,53 @@ searchInput.addEventListener("input", function() {
 
 // 鈹€鈹€鈹€ Event listeners 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 sendBtn.addEventListener("click", sendMessage);
-msgInput.addEventListener("keydown", function(e) { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); } });
-fileInput.addEventListener("change", function() { uploadFiles(Array.from(fileInput.files)); });
+msgInput.addEventListener("keydown", function(event) {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+    event.preventDefault();
+    sendMessage();
+  }
+});
+fileBtn.addEventListener("click", function() {
+  filePickerTarget = selectedDeviceId;
+  fileInput.click();
+});
+fileInput.addEventListener("change", function() {
+  const files = Array.from(fileInput.files, function(file) { return { name: file.name, file: file }; });
+  fileInput.value = "";
+  addAttachments(filePickerTarget, files);
+});
+if ("webkitdirectory" in folderInput) folderBtn.classList.remove("hidden");
+window.addEventListener("pywebviewready", function() {
+  if (window.pywebview.api.choose_folder) folderBtn.classList.remove("hidden");
+});
+folderBtn.addEventListener("click", function() {
+  const target = selectedDeviceId;
+  const nativeApi = window.pywebview && window.pywebview.api;
+  if (!nativeApi || !nativeApi.choose_folder) {
+    folderPickerTarget = target;
+    folderInput.click();
+    return;
+  }
+  readAttachments(target, async function() {
+    const chosen = await nativeApi.choose_folder();
+    if (chosen) addAttachments(target, [{ selection: chosen.selection, name: chosen.name, folder: true }]);
+  });
+});
+folderInput.addEventListener("change", function() {
+  const target = folderPickerTarget;
+  const directories = Array.from(folderInput.webkitEntries || []).filter(function(entry) { return entry.isDirectory; });
+  const files = Array.from(folderInput.files);
+  folderInput.value = "";
+  readAttachments(target, async function() {
+    if (directories.length) {
+      for (const directory of directories) addAttachments(target, [await readFolderEntry(directory)]);
+    } else if (files.length) {
+      addAttachments(target, foldersFromFiles(files));
+    } else {
+      showToast("请将空文件夹拖入窗口");
+    }
+  });
+});
 emojiBtn.addEventListener("click", function(e) { e.stopPropagation(); emojiPicker.classList.toggle("hidden"); });
 document.addEventListener("click", function(e) { if (!emojiPicker.contains(e.target) && e.target !== emojiBtn) emojiPicker.classList.add("hidden"); });
 
@@ -635,7 +1060,7 @@ deviceTabsEl.addEventListener("click", function(e) {
   if (delEl) {
     e.stopPropagation();
     var did = delEl.dataset.delid;
-    if (did && ws && ws.readyState === WebSocket.OPEN) {
+    if (did && readyToSend()) {
       ws.send(JSON.stringify({ action: "delete_device", device_id: did }));
     }
     return;
@@ -649,6 +1074,7 @@ deviceTabsEl.addEventListener("click", function(e) {
     searchInput.value = "";
     renderDeviceTabs();
     renderChat();
+    renderAttachments();
   }
 });
 
@@ -672,45 +1098,48 @@ fileOrgEl.addEventListener("click", function(e) {
     renderFileOrganizer();
     return;
   }
-  var item = e.target.closest(".fo-item[data-download]");
-  if (item) {
-    window.open("/api/download/" + item.dataset.download);
-  }
 });
 
-// --- QR code dialog ---
-var qrBtn = document.getElementById("qrBtn");
-if (qrBtn) {
-  qrBtn.addEventListener("click", function() {
-    var existing = document.querySelector(".qr-overlay");
-    if (existing) { existing.remove(); return; }
-    var overlay = document.createElement("div");
-    overlay.className = "qr-overlay";
-    var dialog = document.createElement("div");
-    dialog.className = "qr-dialog";
-    dialog.innerHTML = '<span class="material-icons-round">qr_code_scanner</span>' +
-      '<h3>\u626b\u7801\u8fde\u63a5</h3>' +
-      '<p style="margin:16px 0">\u6b63\u5728\u83b7\u53d6\u5730\u5740\u2026</p>';
-    overlay.appendChild(dialog);
-    overlay.addEventListener("click", function(e) { if (e.target === overlay) overlay.remove(); });
-    document.addEventListener("keydown", function esc(e) { if (e.key === "Escape") { overlay.remove(); document.removeEventListener("keydown", esc); } });
-    document.body.appendChild(overlay);
-    fetch("/api/lan-info").then(function(r) { return r.json(); }).then(function(info) {
-      var qrUrl = "/api/qrcode?url=" + encodeURIComponent(info.url);
-      dialog.innerHTML = '<span class="material-icons-round">qr_code_scanner</span>' +
-        '<h3>\u626b\u7801\u8fde\u63a5</h3>' +
-        '<img src="' + qrUrl + '" alt="QR Code" />' +
-        '<p>\u6253\u5f00\u624b\u673a\u626b\u4e00\u626b\uff0c\u5373\u53ef\u8fde\u63a5</p>' +
-        '<p style="font-size:12px;margin-top:8px;opacity:.6">' + info.url + '</p>';
-    }).catch(function() {
-      var fallbackUrl = "/api/qrcode?url=" + encodeURIComponent(location.href);
-      dialog.innerHTML = '<span class="material-icons-round">qr_code_scanner</span>' +
-        '<h3>\u626b\u7801\u8fde\u63a5</h3>' +
-        '<img src="' + fallbackUrl + '" alt="QR Code" />' +
-        '<p>\u6253\u5f00\u624b\u673a\u626b\u4e00\u626b\uff0c\u5373\u53ef\u8fde\u63a5</p>';
-    });
-  });
-}
+$("#qrBtn").addEventListener("click", async function() {
+  var existing = document.querySelector(".qr-overlay");
+  if (existing) { existing.close(); return; }
+  var dialog = node("dialog", "qr-dialog qr-overlay");
+  var content = node("div");
+  var close = node("button", "icon-btn qr-close");
+  close.setAttribute("aria-label", "关闭");
+  close.appendChild(iconNode("close"));
+  close.addEventListener("click", function() { dialog.close(); });
+  dialog.append(close, iconNode("qr_code_scanner"), node("h3", "", "连接其他设备"), content);
+  dialog.addEventListener("close", function() { dialog.remove(); });
+  document.body.appendChild(dialog);
+  dialog.showModal();
+  content.textContent = "正在获取连接信息…";
+  try {
+    var response = await fetch("/api/lan-info");
+    if (!response.ok) throw new Error("Connection information unavailable");
+    var info = await response.json();
+    content.replaceChildren();
+    if (info.code) {
+      var image = node("img");
+      image.src = "data:image/png;base64," + info.qr;
+      image.alt = "扫码配对";
+      var manual = node("section", "qr-manual");
+      manual.append(
+        node("h4", "", "手动连接"),
+        node("p", "", "在另一台设备的浏览器打开这个地址，再在网页的「配对码」输入框里输入下方数字。"),
+        node("code", "qr-address", info.url),
+        node("p", "", "手动配对码 " + info.code),
+        node("p", "", "配对码 5 分钟内有效，仅供一台新设备使用。")
+      );
+      content.append(node("p", "", "用另一台设备扫码，浏览器会自动配对。"), image, manual);
+    } else {
+      content.append(node("code", "qr-address", info.url),
+        node("p", "", "请在运行 LAN Transfer 的主机上打开配对二维码。"));
+    }
+  } catch (error) {
+    content.textContent = "获取连接信息失败，请稍后重试。";
+  }
+});
 
 // --- Select mode event handlers ---
 selectBtn.addEventListener("click", toggleSelectMode);
@@ -753,5 +1182,5 @@ chatMessages.addEventListener("click", function(e) {
   }
 });
 
-connect();
+connect(initialPairCode);
 if (isMobile()) { sidebarEl.classList.add("collapsed"); sidebarShow.classList.remove("hidden"); }
