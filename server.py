@@ -27,7 +27,7 @@ import qrcode
 from aiohttp import web
 from aiohttp.multipart import BodyPartReader
 
-from qq_bot import MAX_QQ_SEND_SIZE, QQInbox
+from qq_bot import CONFIG_NAME as QQ_CONFIG_NAME, MAX_QQ_SEND_SIZE, QQInbox
 
 HOST = "0.0.0.0"
 PORT = 8080
@@ -295,6 +295,7 @@ class TransferState:
 
 STATE = web.AppKey("transfer_state", TransferState)
 NATIVE_FOLDER_PICKER = web.AppKey("native_folder_picker")
+QQ_CONFIGURE = web.AppKey("qq_configure")
 
 
 def public_message(entry):
@@ -392,6 +393,27 @@ def require_device(request):
     if device_id is None:
         raise web.HTTPUnauthorized(text="Pair with this host first")
     return device_id
+
+
+async def qq_setup_handler(request):
+    if not is_host(request):
+        raise web.HTTPForbidden(text="请在运行 LAN Transfer 的电脑上连接 QQ")
+    require_device(request)
+    if request.method == "POST":
+        try:
+            data = await request.clone(client_max_size=4096).json()
+        except ValueError:
+            raise web.HTTPBadRequest(text="QQ 凭证格式无效") from None
+        if not isinstance(data, dict):
+            raise web.HTTPBadRequest(text="QQ 凭证格式无效")
+        app_id = data.get("app_id")
+        secret = data.get("app_secret")
+        if not isinstance(app_id, str) or not re.fullmatch(r"[0-9]{1,32}", app_id.strip()):
+            raise web.HTTPBadRequest(text="AppID 应为 QQ 开放平台显示的数字")
+        if not isinstance(secret, str) or not re.fullmatch(r"[^\s]{1,256}", secret.strip()):
+            raise web.HTTPBadRequest(text="请粘贴 QQ 开放平台复制的 AppSecret")
+        await request.app[QQ_CONFIGURE](app_id.strip(), secret.strip())
+    return web.json_response({"inbox": request.app[STATE].qq_device()})
 
 
 def require_target(state, target):
@@ -1017,6 +1039,7 @@ def create_app(
 
     async def qq_context(app):
         state = app[STATE]
+        setup_lock = asyncio.Lock()
 
         async def receive(upload_id, write):
             async def write_safely(output):
@@ -1036,20 +1059,53 @@ def create_app(
 
         inbox = QQInbox.from_config(data_dir, receive, update, save_json, receive_text=receive_text)
         state.qq_inbox = inbox
-        if not inbox:
-            yield
-            return
-        task = asyncio.create_task(inbox.run())
+        task = asyncio.create_task(inbox.run()) if inbox else None
+
+        async def run_after_stop(inbox, previous_task):
+            if previous_task:
+                await asyncio.gather(previous_task, return_exceptions=True)
+            await inbox.run()
+
+        async def configure(app_id, secret):
+            nonlocal task
+            async with setup_lock:
+                candidate = QQInbox(app_id, secret, data_dir, receive, update, save_json, receive_text=receive_text)
+                try:
+                    await candidate.verify_credentials()
+                except ValueError as error:
+                    raise web.HTTPBadRequest(text=str(error)) from None
+                current = state.qq_inbox
+                if state.qq_uploads or (current and current.send_lock.locked()):
+                    raise web.HTTPConflict(text="QQ 正在发送，请等发送结束后再更换机器人")
+                try:
+                    save_json(data_dir / QQ_CONFIG_NAME, {"app_id": app_id, "app_secret": secret})
+                except OSError:
+                    LOG.exception("Could not save QQ configuration")
+                    raise web.HTTPInternalServerError(text="电脑未能保存 QQ 配置") from None
+                # Read the binding again after verification; it may have completed in the meantime.
+                replacement = QQInbox(app_id, secret, data_dir, receive, update, save_json, receive_text=receive_text)
+                replacement.token, replacement.token_expiry = candidate.token, candidate.token_expiry
+                if task:
+                    task.cancel()
+                state.qq_inbox = replacement
+                task = asyncio.create_task(run_after_stop(replacement, task))
+
+            await update()
+
+        app[QQ_CONFIGURE] = configure
         try:
             yield
         finally:
             await asyncio.gather(*state.qq_uploads, return_exceptions=True)
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+            if task:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
     app.cleanup_ctx.append(qq_context)
     app.router.add_get("/ws", ws_handler)
     app.router.add_post("/api/session", session_handler)
+    app.router.add_get("/api/qq/setup", qq_setup_handler)
+    app.router.add_post("/api/qq/setup", qq_setup_handler)
     app.router.add_post(ACTIVATION_PATH, activate_handler)
     app.router.add_get(ACTIVATION_PATH, attach_desktop_handler)
     app.router.add_post(FOLDER_SELECTION_PATH, select_folder_handler)

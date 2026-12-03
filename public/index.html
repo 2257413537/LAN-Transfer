@@ -30,12 +30,42 @@
         <button id="sidebarShow" class="icon-btn hidden" type="button" aria-controls="sidebar" aria-expanded="false" title="打开历史记录" aria-label="打开历史记录"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#calendar_today"></use></svg></button>
         <button id="selectBtn" class="icon-btn select-btn" title="选择消息" aria-label="选择消息" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#checklist"></use></svg></button>
         <button id="settingsBtn" type="button" class="icon-btn" title="设置" aria-label="设置"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#settings"></use></svg></button>
+        <button id="qqSetupBtn" class="filled-btn qq-setup-btn" type="button" title="连接QQ" aria-haspopup="dialog" aria-controls="qqSetupDialog" hidden>连接QQ</button>
         <button id="qrBtn" class="filled-btn qr-btn" type="button" title="连接设备" aria-label="连接设备"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#qr_code"></use></svg><span class="qr-label">连接设备</span></button>
       </div>
     </header>
     <nav class="device-nav" aria-label="设备">
       <div class="top-bar-inner" id="deviceTabs"></div>
     </nav>
+    <dialog id="qqSetupDialog" class="settings-dialog" aria-labelledby="qqSetupTitle">
+      <header class="settings-header">
+        <h2 id="qqSetupTitle">连接QQ</h2>
+        <form method="dialog"><button type="submit" class="icon-btn" aria-label="关闭连接QQ"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#close"></use></svg></button></form>
+      </header>
+      <form id="qqSetupForm" class="settings-section qq-setup-form" autocomplete="off">
+        <h3>创建 QQ 机器人</h3>
+        <p>用 QQ 扫码登录开放平台，点击「创建机器人」，复制机器人页面的 AppID 和 AppSecret。</p>
+        <div class="settings-links"><a id="qqPlatformLink" href="https://q.qq.com/qqbot/openclaw/login.html" target="_blank" rel="noopener noreferrer">打开 QQ 开放平台</a></div>
+        <label for="qqAppId">AppID</label>
+        <input id="qqAppId" type="text" inputmode="numeric" pattern="[0-9]+" maxlength="32" autocomplete="off" required />
+        <label for="qqAppSecret">AppSecret</label>
+        <input id="qqAppSecret" type="password" maxlength="256" autocomplete="new-password" required />
+        <button id="qqSetupSubmit" class="filled-btn" type="submit">验证并连接</button>
+      </form>
+      <section id="qqSetupProgress" class="settings-section" aria-labelledby="qqSetupStep" hidden>
+        <h3 id="qqSetupStep" tabindex="-1"></h3>
+        <p id="qqSetupStatus" role="status"></p>
+        <div id="qqSetupPairing" hidden>
+          <code id="qqSetupCommand" class="pairing-number"></code>
+          <button id="qqCopyCommand" class="filled-btn" type="button">复制绑定命令</button>
+        </div>
+        <div class="qq-setup-actions">
+          <button id="qqOpenInbox" class="filled-btn" type="button" hidden>打开 QQ 收件箱</button>
+          <button id="qqEditSetup" class="filled-btn qq-setup-btn" type="button">更换凭证</button>
+        </div>
+      </section>
+      <p id="qqSetupFeedback" class="settings-error" role="status"></p>
+    </dialog>
     <dialog id="settingsDialog" class="settings-dialog" aria-labelledby="settingsTitle">
       <header class="settings-header">
         <h2 id="settingsTitle">设置</h2>

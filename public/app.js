@@ -290,6 +290,7 @@ function handleServerMessage(data) {
       myDeviceId = data.device_id;
       setConnectionStatus("局域网已连接", true);
       isHost = data.host;
+      $("#qqSetupBtn").hidden = !isHost;
       localStorage.removeItem("lan-transfer-token");
       devices = {};
       data.devices.forEach(function(d) { devices[d.id] = d; });
@@ -305,11 +306,15 @@ function handleServerMessage(data) {
       renderFileOrganizer();
       renderChat();
       renderAttachments();
+      renderQQSetup();
       break;
     case "device_update":
       devices[data.device.id] = data.device;
       renderDeviceTabs();
-      if (data.device.id === QQ_INBOX && selectedDeviceId === QQ_INBOX) renderAttachments();
+      if (data.device.id === QQ_INBOX) {
+        if (selectedDeviceId === QQ_INBOX) renderAttachments();
+        renderQQSetup();
+      }
       break;
     case "new_message":
       if (allHistory.some(function(item) { return item.id === data.message.id; })) break;
@@ -1285,17 +1290,19 @@ deviceTabsEl.addEventListener("click", function(e) {
   }
   // Otherwise treat as tab selection
   var tabEl = e.target.closest(".tab");
-  if (tabEl) {
-    selectConversation(tabEl.dataset.id);
-    selectedDate = null;
-    searchQuery = "";
-    searchInput.value = "";
-    renderDeviceTabs();
-    renderCalendar();
-    renderChat();
-    renderAttachments();
-  }
+  if (tabEl) openConversation(tabEl.dataset.id);
 });
+
+function openConversation(deviceId) {
+  selectConversation(deviceId);
+  selectedDate = null;
+  searchQuery = "";
+  searchInput.value = "";
+  renderDeviceTabs();
+  renderCalendar();
+  renderChat();
+  renderAttachments();
+}
 
 // Event delegation for file organizer
 fileOrgEl.addEventListener("click", function(e) {
@@ -1322,6 +1329,105 @@ fileOrgEl.addEventListener("click", function(e) {
 const settingsDialog = $("#settingsDialog");
 const quitBehavior = $("#quitBehavior");
 let appVersionLoaded = false;
+
+const qqSetupDialog = $("#qqSetupDialog");
+const qqSetupForm = $("#qqSetupForm");
+const qqSetupSubmit = $("#qqSetupSubmit");
+const qqSetupFeedback = $("#qqSetupFeedback");
+let editingQQSetup = false;
+
+function renderQQSetup() {
+  if (!qqSetupDialog.open) return;
+  const inbox = devices[QQ_INBOX];
+  const showProgress = Boolean(inbox && inbox.enabled && !editingQQSetup);
+  qqSetupForm.hidden = showProgress;
+  $("#qqSetupProgress").hidden = !showProgress;
+  if (!showProgress) return;
+  const pairing = inbox.online && Boolean(inbox.pair_code);
+  const connected = inbox.online && !inbox.pair_code;
+  $("#qqSetupStep").textContent = connected ? "已连接QQ" : pairing ? "绑定你的 QQ 账号" : "正在连接 QQ 机器人";
+  $("#qqSetupStatus").textContent = connected ? "可以在 QQ 私聊和电脑之间收发。" : pairing ?
+    "在 QQ 打开刚创建的机器人私聊，把这条命令原样发送。绑定完成后，这里会自动更新。" :
+    inbox.error || "连接成功后，这里会显示绑定命令。";
+  $("#qqSetupPairing").hidden = !pairing;
+  $("#qqSetupCommand").textContent = pairing ? "绑定 " + inbox.pair_code : "";
+  $("#qqOpenInbox").hidden = !connected;
+}
+
+$("#qqSetupBtn").addEventListener("click", function() {
+  editingQQSetup = false;
+  qqSetupFeedback.textContent = "";
+  qqSetupDialog.showModal();
+  renderQQSetup();
+  if (!$("#qqSetupProgress").hidden) $("#qqSetupStep").focus();
+});
+
+qqSetupDialog.addEventListener("close", function() {
+  qqSetupForm.reset();
+  qqSetupFeedback.textContent = "";
+});
+
+$("#qqPlatformLink").addEventListener("click", function(event) {
+  const api = window.pywebview && window.pywebview.api;
+  if (api && api.open_about_link) {
+    event.preventDefault();
+    api.open_about_link("qq_platform").catch(function() { qqSetupFeedback.textContent = "无法打开 QQ 开放平台。"; });
+  }
+});
+
+$("#qqEditSetup").addEventListener("click", function() {
+  editingQQSetup = true;
+  qqSetupFeedback.textContent = "";
+  renderQQSetup();
+  $("#qqAppId").focus();
+});
+
+qqSetupForm.addEventListener("submit", async function(event) {
+  event.preventDefault();
+  if (qqSetupSubmit.disabled) return;
+  qqSetupSubmit.disabled = true;
+  qqSetupFeedback.textContent = "正在验证 QQ 凭证…";
+  try {
+    const response = await fetch("/api/qq/setup", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ app_id: $("#qqAppId").value, app_secret: $("#qqAppSecret").value }),
+    });
+    if (!response.ok) {
+      qqSetupFeedback.textContent = (await response.text()) || "无法连接 QQ，请稍后重试。";
+      return;
+    }
+    const setup = await response.json();
+    qqSetupForm.reset();
+    qqSetupFeedback.textContent = "";
+    editingQQSetup = false;
+    if (!devices[QQ_INBOX] || !devices[QQ_INBOX].enabled) {
+      devices[QQ_INBOX] = setup.inbox;
+      renderDeviceTabs();
+    }
+    renderQQSetup();
+    if (qqSetupDialog.open) $("#qqSetupStep").focus();
+  } catch (error) {
+    qqSetupFeedback.textContent = "无法连接 QQ，请稍后重试。";
+  } finally {
+    qqSetupSubmit.disabled = false;
+  }
+});
+
+$("#qqCopyCommand").addEventListener("click", async function() {
+  const command = $("#qqSetupCommand");
+  try {
+    await navigator.clipboard.writeText(command.textContent);
+    qqSetupFeedback.textContent = "已复制。请在 QQ 机器人私聊中粘贴并发送。";
+  } catch (error) {
+    qqSetupFeedback.textContent = "请手动复制上方的绑定命令。";
+  }
+});
+
+$("#qqOpenInbox").addEventListener("click", function() {
+  qqSetupDialog.close();
+  openConversation(QQ_INBOX);
+  msgInput.focus();
+});
 
 $("#settingsBtn").addEventListener("click", async function() {
   settingsDialog.showModal();

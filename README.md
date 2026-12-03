@@ -69,7 +69,9 @@ python desktop.py
 
 ### QQ 收件箱
 
-在 [QQ 开放平台](https://q.qq.com/qqbot/openclaw/login.html) 创建机器人。在 LAN Transfer 的 `data` 目录创建 `qq-bot.json`，填入机器人凭证并重启服务。
+在运行 LAN Transfer 的电脑上点右上角「连接QQ」。按向导打开 [QQ 开放平台](https://q.qq.com/qqbot/openclaw/login.html)，扫码创建机器人，复制 AppID 和 AppSecret，再回 LAN Transfer 点「验证并连接」。连接后，把向导显示的绑定命令发给机器人私聊。界面会在绑定完成后自动更新。
+
+也可以在 LAN Transfer 的 `data` 目录创建 `qq-bot.json`，填入机器人凭证并重启服务。
 
 ```json
 {"app_id": "你的 AppID", "app_secret": "你的 AppSecret"}
@@ -77,7 +79,7 @@ python desktop.py
 
 源码运行时使用项目里的 `data` 目录。Mac 打包版默认使用 `~/Library/Application Support/LAN Transfer/data`，Windows 打包版使用应用旁边的 `data`。请限制配置文件的访问权限并在本机保存密钥。
 
-在主机用 `localhost` 打开 LAN Transfer，点「QQ 收件箱」，把页面显示的绑定命令发给机器人。绑定成功后，向机器人私聊发送图片或附件，单个附件上限为 100 MB。电脑需要联网并保持服务运行。QQ 收件箱仅在主机本地界面可见。
+绑定成功后，向机器人私聊发送图片或附件，单个附件上限为 100 MB。电脑需要联网并保持服务运行。浏览器模式下，请在主机用 `localhost` 打开 LAN Transfer，访问「连接QQ」和「QQ 收件箱」。
 
 绑定后，手机 QQ 和电脑的「QQ 收件箱」可以互发文字。QQ 对主动发送有限制。如果电脑端提示 QQ 拒绝发送，先用手机给机器人发一条消息，然后回电脑重试。电脑上发送的文字会出现在同一个机器人私聊中。
 

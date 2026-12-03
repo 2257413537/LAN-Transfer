@@ -475,7 +475,11 @@ dialog::backdrop, .sidebar-scrim { background: var(--scrim); }
 .settings-header h2, .qr-dialog h2 { font-size: 1.5rem; font-weight: 650; }
 .settings-section { display: grid; gap: 8px; padding-top: 16px; margin-top: 12px; border-top: 1px solid var(--outline-variant); }
 .settings-section h3, .qr-manual h3 { font-size: 1rem; font-weight: 650; }
-.settings-section select, .pairing-screen input { width: 100%; min-height: 48px; padding: 8px 12px; border: 1px solid var(--outline); border-radius: var(--radius-small); background: var(--surface); }
+.settings-section select, .settings-section input, .pairing-screen input { width: 100%; min-height: 48px; padding: 8px 12px; border: 1px solid var(--outline); border-radius: var(--radius-small); background: var(--surface); }
+.qq-setup-btn:not(:disabled) { background-color: var(--secondary-container); color: var(--on-secondary-container); }
+.qq-setup-form > button, #qqCopyCommand { justify-self: start; margin-top: 8px; }
+.qq-setup-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+#qqSetupFeedback:not(:empty) { margin-top: 12px; }
 .settings-links { display: flex; gap: 4px 16px; flex-wrap: wrap; }
 .settings-links a { display: inline-flex; align-items: center; min-height: 44px; color: var(--primary); text-underline-offset: 4px; }
 #appVersion, #quitBehaviorHelp, .qr-dialog p { color: var(--on-surface-variant); }

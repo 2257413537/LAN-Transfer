@@ -229,6 +229,61 @@ class TransferTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(list((self.root / "uploads").iterdir()), [])
         self.assertEqual(server.load_json(self.root / "data" / "messages.json", None), [])
 
+    async def test_qq_setup_validates_credentials_and_shows_live_binding(self):
+        await self.pair(self.host, host=True)
+        peer = await self.client()
+        await self.pair(peer)
+        host_ws, _ = await self.socket(self.host, host=True)
+        endpoint = "/api/qq/setup"
+        credentials = {"app_id": "123456", "app_secret": "qq-test-secret"}
+        config_file = self.root / "data" / "qq-bot.json"
+        self.assertEqual(await (await self.host.get(endpoint)).json(), {"inbox": None})
+        self.assertEqual((await peer.get(endpoint, headers=self.lan_headers)).status, 403)
+        self.assertEqual((await peer.post(endpoint, json=credentials, headers=self.lan_headers)).status, 403)
+        self.assertEqual((await self.host.post(endpoint, json={"app_id": "invalid"})).status, 400)
+        bad_origin = {"Origin": "https://example.com"}
+        self.assertEqual((await self.host.post(endpoint, json=credentials, headers=bad_origin)).status, 403)
+
+        async def start(inbox):
+            await inbox.set_status(True)
+            await asyncio.Future()
+
+        with patch.object(server.QQInbox, "run", start), patch.object(
+            server.QQInbox, "verify_credentials", new_callable=AsyncMock,
+        ) as verify:
+            verify.side_effect = ValueError("QQ 未接受凭证")
+            invalid = await self.host.post(endpoint, json=credentials)
+            self.assertEqual(invalid.status, 400)
+            self.assertNotIn(credentials["app_secret"], await invalid.text())
+            self.assertFalse(config_file.exists())
+
+            verify.side_effect = None
+            accepted = await self.host.post(endpoint, json=credentials)
+            self.assertEqual(accepted.status, 200, await accepted.text())
+            self.assertNotIn(credentials["app_secret"], await accepted.text())
+            self.assertEqual(server.load_json(config_file, None), credentials)
+            while True:
+                device = (await self.event(host_ws, "device_update"))["device"]
+                if device["id"] == server.QQ_INBOX and device["online"]:
+                    break
+            self.assertEqual(device["id"], server.QQ_INBOX)
+            self.assertTrue(device["pair_code"])
+
+            inbox = self.app[server.STATE].qq_inbox
+            with patch.object(inbox, "api", new_callable=AsyncMock):
+                await inbox.handle_message(None, {
+                    "id": "pair-message", "author": {"user_openid": "owner"},
+                    "content": f"绑定 {device['pair_code']}",
+                })
+            self.assertIsNone((await self.event(host_ws, "device_update"))["device"]["pair_code"])
+            status = await (await self.host.get(endpoint)).json()
+            self.assertTrue(status["inbox"]["online"])
+            self.assertIsNone(status["inbox"]["pair_code"])
+            verify.side_effect = ValueError("QQ 未接受凭证")
+            self.assertEqual((await self.host.post(endpoint, json={**credentials, "app_id": "9"})).status, 400)
+            self.assertIs(self.app[server.STATE].qq_inbox, inbox)
+            self.assertEqual(server.load_json(config_file, None), credentials)
+
     async def test_qq_inbox_pairing_upload_and_host_only_access(self):
         state = self.app[server.STATE]
 

@@ -24,6 +24,7 @@ ABOUT_LINKS = {
     "repository": PROJECT_URL,
     "releases": f"{PROJECT_URL}/releases",
     "license": f"{PROJECT_URL}/blob/main/LICENSE",
+    "qq_platform": "https://q.qq.com/qqbot/openclaw/login.html",
 }
 LOG = logging.getLogger(__name__)
 

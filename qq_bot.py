@@ -102,6 +102,19 @@ class QQInbox:
             self.online, self.error = online, error
             await self.update()
 
+    async def verify_credentials(self):
+        async with ClientSession(timeout=ClientTimeout(total=10), cookie_jar=DummyCookieJar()) as http:
+            try:
+                await self.authorization(http)
+            except ClientError as error:
+                if 400 <= getattr(error, "status", 0) < 500:
+                    raise ValueError("QQ 未接受凭证，请确认 AppID 和 AppSecret 来自同一个机器人") from error
+                raise ValueError("无法连接 QQ 验证凭证，请检查网络后重试") from error
+            except TimeoutError as error:
+                raise ValueError("QQ 验证超时，请稍后重试") from error
+            except (ValueError, KeyError, TypeError) as error:
+                raise ValueError("QQ 未接受凭证，请确认 AppID 和 AppSecret 来自同一个机器人") from error
+
     async def authorization(self, http):
         if time.monotonic() >= self.token_expiry:
             async with http.post(
@@ -110,7 +123,7 @@ class QQInbox:
             ) as response:
                 response.raise_for_status()
                 body = await response.json()
-            if not body.get("access_token"):
+            if not isinstance(body, dict) or not body.get("access_token"):
                 raise ValueError("QQ 凭证验证失败")
             self.token = body["access_token"]
             self.token_expiry = time.monotonic() + max(1, int(body["expires_in"]) - 60)
