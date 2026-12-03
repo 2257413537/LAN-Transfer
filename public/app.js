@@ -441,7 +441,9 @@ function renderChat() {
 
     var body = node("div");
     if (message.type !== "file") {
-      body.appendChild(node("div", "msg-bubble", message.content));
+      var bubble = node("div", "msg-bubble");
+      bubble.textContent = message.content;
+      body.appendChild(bubble);
     } else if (message.preview) {
       var bubble = node(selectMode ? "div" : "button", "image-bubble");
       if (!selectMode) {
