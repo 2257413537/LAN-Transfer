@@ -31,6 +31,8 @@ const deviceTabsEl   = $("#deviceTabs");
 const sidebarEl      = $("#sidebar");
 const sidebarToggle  = $("#sidebarToggle");
 const sidebarShow    = $("#sidebarShow");
+const sidebarScrim   = $("#sidebarScrim");
+const compactLayout  = matchMedia("(max-width: 839px)");
 const searchInput    = $("#searchInput");
 const calendarEl     = $("#calendarContainer");
 const fileOrgEl      = $("#fileOrganizer");
@@ -68,7 +70,6 @@ function showToast(text, ms) {
 function formatSize(b) { if (!b) return ""; if (b < 1024) return b + " B"; if (b < 1048576) return (b / 1024).toFixed(1) + " KB"; if (b < 1073741824) return (b / 1048576).toFixed(1) + " MB"; return (b / 1073741824).toFixed(2) + " GB"; }
 function formatTime(iso) { var d = new Date(iso); var h = String(d.getHours()).padStart(2, "0"), m = String(d.getMinutes()).padStart(2, "0"); var now = new Date(); if (d.toDateString() === now.toDateString()) return h + ":" + m; return (d.getMonth() + 1) + "/" + d.getDate() + " " + h + ":" + m; }
 function formatTimeShort(iso) { if (!iso) return ""; var d = new Date(iso); var h = String(d.getHours()).padStart(2, "0"), m = String(d.getMinutes()).padStart(2, "0"); if (d.toDateString() === new Date().toDateString()) return h + ":" + m; return (d.getMonth() + 1) + "/" + d.getDate(); }
-function isMobile() { return window.innerWidth <= 768; }
 function dateKey(d) { return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); }
 function sameDay(a, b) { return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate(); }
 
@@ -135,9 +136,24 @@ function node(tag, className, text) {
 }
 
 function iconNode(name, className) {
-  var icon = node("span", "material-icons-round" + (className ? " " + className : ""), name);
+  var symbols = { devices_all: "devices", phone_android: "phone_iphone" };
+  var ns = "http://www.w3.org/2000/svg";
+  var icon = document.createElementNS(ns, "svg");
+  var use = document.createElementNS(ns, "use");
+  icon.setAttribute("class", "icon" + (className ? " " + className : ""));
   icon.setAttribute("aria-hidden", "true");
+  use.setAttribute("href", "/static/icons.svg#" + (symbols[name] || name || "devices"));
+  icon.appendChild(use);
   return icon;
+}
+
+function iconButton(name, label, className) {
+  var button = node("button", "icon-btn" + (className ? " " + className : ""));
+  button.type = "button";
+  button.title = label;
+  button.setAttribute("aria-label", label);
+  button.appendChild(iconNode(name));
+  return button;
 }
 
 function fileUrl(message, preview) {
@@ -148,35 +164,43 @@ function downloadLink(message, className) {
   var link = node("a", className);
   link.href = fileUrl(message, false);
   link.download = message.filename || "";
-  link.title = message.folder_name ? "下载 ZIP · " + message.filename : message.filename || "Download";
+  link.title = message.folder_name ? "下载 ZIP · " + message.filename : message.filename || "下载文件";
   return link;
 }
 
 function openLightbox(src, filename) {
   if (selectMode) return;
-  var overlay = node("div", "lightbox-overlay");
-  overlay.id = "lightbox";
+  var overlay = node("dialog", "lightbox-overlay");
+  overlay.setAttribute("aria-label", "图片预览");
   var image = node("img");
   image.src = src;
   image.alt = filename;
-  overlay.appendChild(image);
-  overlay.addEventListener("click", function(e) {
-    if (e.target === overlay) closeLightbox();
+  var close = iconButton("close", "关闭预览");
+  close.addEventListener("click", function() { overlay.close(); });
+  overlay.append(image, close);
+  overlay.addEventListener("click", function(event) {
+    if (event.target === overlay) overlay.close();
   });
+  overlay.addEventListener("close", function() { overlay.remove(); });
   document.body.appendChild(overlay);
-  document.addEventListener("keydown", lightboxEsc);
+  overlay.showModal();
 }
-function closeLightbox() {
-  var el = document.getElementById("lightbox");
-  if (el) el.remove();
-  document.removeEventListener("keydown", lightboxEsc);
-}
-function lightboxEsc(e) { if (e.key === "Escape") closeLightbox(); }
 
 const pairingScreen = $("#pairingScreen");
 const pairingForm = $("#pairingForm");
 const pairingCode = $("#pairingCode");
 const pairingError = $("#pairingError");
+
+function showPairingScreen(visible) {
+  pairingScreen.hidden = !visible;
+  $("#app").inert = visible;
+}
+
+function setConnectionStatus(text, online) {
+  const status = $("#connectionStatus");
+  status.textContent = text;
+  status.classList.toggle("online", online);
+}
 
 async function connect(code) {
   try {
@@ -189,13 +213,13 @@ async function connect(code) {
       })
     });
     if (response.status === 403) {
-      pairingScreen.hidden = false;
+      showPairingScreen(true);
       pairingError.textContent = code ? "配对码无效或已过期，请在主机上重新打开二维码。" : "";
       pairingCode.focus();
       return;
     }
     if (!response.ok) throw new Error("Session unavailable");
-    pairingScreen.hidden = true;
+    showPairingScreen(false);
     var proto = location.protocol === "https:" ? "wss:" : "ws:";
     var connection = new WebSocket(proto + "//" + location.host + "/ws");
     ws = connection;
@@ -206,6 +230,7 @@ async function connect(code) {
       if (ws !== connection) return;
       ws = null;
       myDeviceId = null;
+      setConnectionStatus("正在重新连接", false);
       if (pendingDelete) showToast("连接中断，正在重新同步删除结果");
       pendingDelete = false;
       renderSelectBar();
@@ -213,7 +238,7 @@ async function connect(code) {
     };
   } catch (error) {
     if (code) {
-      pairingScreen.hidden = false;
+      showPairingScreen(true);
       pairingError.textContent = "连接失败，请确认主机正在运行后重试。";
     } else {
       setTimeout(connect, 2000);
@@ -240,6 +265,7 @@ function handleServerMessage(data) {
   switch (data.action) {
     case "registered":
       myDeviceId = data.device_id;
+      setConnectionStatus("局域网已连接", true);
       isHost = data.host;
       localStorage.removeItem("lan-transfer-token");
       devices = {};
@@ -304,30 +330,48 @@ function handleServerMessage(data) {
 
 // 鈹€鈹€鈹€ Device tabs 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 function renderDeviceTabs() {
+  var focused = document.activeElement;
+  var focusedId = deviceTabsEl.contains(focused) && (focused.dataset.id || focused.dataset.delid);
+  var wasRemoving = focused.classList.contains("tab-delete");
+  var restoreFocus = null;
+
   function appendTab(parent, device) {
-    var tab = node("div", "tab" + (selectedDeviceId === device.id ? " active" : ""));
+    var active = selectedDeviceId === device.id;
+    var group = node("div", "device-tab");
+    var tab = node("button", "tab" + (active ? " active" : ""));
+    tab.type = "button";
     tab.dataset.id = device.id;
-    tab.append(iconNode(device.icon), document.createTextNode(" " + device.name));
+    tab.setAttribute("aria-pressed", String(active));
+    tab.title = device.id === "all" ? device.name : device.name + (device.online ? " · 在线" : " · 离线");
+    tab.setAttribute("aria-label", tab.title);
+    tab.append(iconNode(device.icon), node("span", "tab-name", device.name));
+    group.appendChild(tab);
     if (device.id !== "all") {
       tab.appendChild(node("span", "tab-dot " + (device.online ? "online" : "offline")));
       if (isHost && !device.online) {
-        var remove = node("span", "tab-delete");
+        var remove = iconButton("close", "移除 " + device.name, "tab-delete");
         remove.dataset.delid = device.id;
-        remove.title = "Remove";
-        remove.appendChild(iconNode("close"));
-        tab.appendChild(remove);
+        group.appendChild(remove);
       }
     }
-    parent.appendChild(tab);
+    if (device.id === focusedId) restoreFocus = wasRemoving && remove ? remove : tab;
+    parent.appendChild(group);
   }
 
   var fragment = document.createDocumentFragment();
-  appendTab(fragment, { id: "all", icon: "devices_all", name: "All" });
+  appendTab(fragment, { id: "all", icon: "devices", name: "全部设备" });
   Object.values(devices)
     .filter(function(device) { return device.id !== myDeviceId; })
     .sort(function(a, b) { return Number(b.online) - Number(a.online); })
     .forEach(function(device) { appendTab(fragment, device); });
   deviceTabsEl.replaceChildren(fragment);
+  if (focusedId) (restoreFocus || deviceTabsEl.querySelector(".tab.active")).focus();
+
+  var selected = devices[selectedDeviceId];
+  $("#chatTitle").textContent = selected ? selected.name : "全部设备";
+  $("#chatDestination").textContent = selected
+    ? (selected.online ? "设备在线" : "设备离线") + " · 仅此设备可接收"
+    : "消息与文件将发送给所有已配对设备";
 }
 
 function getFilteredMessages() {
@@ -359,13 +403,14 @@ function renderChat() {
   function addBanner(text, buttonText, onClick) {
     var banner = node("div", "search-banner", text + " ");
     var button = node("button", "", buttonText);
+    button.type = "button";
     button.addEventListener("click", onClick);
     banner.appendChild(button);
     fragment.appendChild(banner);
   }
 
-  if (searchQuery) addBanner('Found ' + msgs.length + ' results for "' + searchQuery + '"', "Clear", window.clearSearch);
-  if (selectedDate) addBanner("Showing: " + dateKey(selectedDate), "Show all", window.clearDateFilter);
+  if (searchQuery) addBanner("“" + searchQuery + "” · " + msgs.length + " 条结果", "清除搜索", window.clearSearch);
+  if (selectedDate) addBanner("日期 · " + dateKey(selectedDate), "查看全部", window.clearDateFilter);
 
   var lastDate = "";
   msgs.forEach(function(message) {
@@ -377,13 +422,14 @@ function renderChat() {
 
     var self = message.from_id === myDeviceId;
     var device = devices[message.from_id];
-    var name = self ? "You" : (device ? device.name : message.from_name || "Device");
+    var name = self ? "我" : (device ? device.name : message.from_name || "设备");
     var row = node("div", "msg-row " + (self ? "self" : "other"));
     row.dataset.msgId = message.id;
     if (selectMode) {
       var checkbox = node("input", "msg-check-input");
       checkbox.type = "checkbox";
       checkbox.dataset.id = message.id;
+      checkbox.setAttribute("aria-label", "选择 " + name + " 的消息 · " + formatTime(message.timestamp));
       checkbox.checked = selectedMessages.has(message.id);
       var checkboxWrap = node("div", "msg-checkbox");
       checkboxWrap.appendChild(checkbox);
@@ -397,13 +443,17 @@ function renderChat() {
     if (message.type !== "file") {
       body.appendChild(node("div", "msg-bubble", message.content));
     } else if (message.preview) {
-      var bubble = node("div", "image-bubble");
+      var bubble = node(selectMode ? "div" : "button", "image-bubble");
+      if (!selectMode) {
+        bubble.type = "button";
+        bubble.setAttribute("aria-label", "预览 " + message.filename);
+        bubble.addEventListener("click", function() { openLightbox(image.src, message.filename); });
+      }
       var image = node("img");
       image.src = fileUrl(message, true);
       image.alt = message.filename;
       image.loading = "lazy";
       bubble.appendChild(image);
-      bubble.addEventListener("click", function() { openLightbox(image.src, message.filename); });
       body.appendChild(bubble);
     } else {
       var category = getFileType(message.filename);
@@ -414,7 +464,10 @@ function renderChat() {
         node("div", "file-size", description + (formatSize(message.size) || "0 B")));
       card.append(iconNode(message.folder_name ? "folder_zip" : FILE_CAT_ICONS[category], "file-icon"),
         meta, iconNode("download", "file-download"));
-      card.addEventListener("click", function(event) { if (selectMode) event.preventDefault(); });
+      if (selectMode) {
+        card.removeAttribute("href");
+        card.removeAttribute("title");
+      }
       body.appendChild(card);
     }
     body.appendChild(node("div", "msg-time", name + " · " + formatTime(message.timestamp)));
@@ -422,10 +475,14 @@ function renderChat() {
     fragment.appendChild(row);
   });
 
-  if (!msgs.length && !searchQuery && !selectedDate) {
+  if (!msgs.length) {
     var empty = node("div", "empty-state");
-    empty.style.flex = "1";
-    empty.append(iconNode("chat_bubble_outline"), node("p", "", "No messages yet"));
+    var emblem = node("span", "empty-emblem");
+    emblem.appendChild(iconNode(searchQuery || selectedDate ? "search" : "sync_alt"));
+    empty.append(emblem, node("h3", "", searchQuery || selectedDate ? "没有匹配的记录" : "暂无传输记录"));
+    if (!searchQuery && !selectedDate) {
+      empty.appendChild(node("p", "", "输入消息，或添加要发送的文件。"));
+    }
     fragment.appendChild(empty);
   }
 
@@ -447,90 +504,110 @@ function getMessageDates() {
 }
 
 function renderCalendar() {
-  var msgDates = getMessageDates();
-  if (calendarView === "day") renderCalDays(msgDates);
-  else if (calendarView === "month") renderCalMonths();
-  else renderCalYears();
-}
-
-function renderCalDays(msgDates) {
-  var year = calendarDate.getFullYear(), month = calendarDate.getMonth();
-  var last = new Date(year, month + 1, 0);
-  var startDay = new Date(year, month, 1).getDay();
+  var active = document.activeElement;
+  var focusKey = calendarEl.contains(active) ? active.dataset.calendarFocus : null;
+  var year = calendarDate.getFullYear();
+  var month = calendarDate.getMonth();
   var today = new Date();
-  var monthNames = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
-
-  var html = '<div class="cal-header"><div class="cal-nav"><button onclick="calPrev()"><span class="material-icons-round">chevron_left</span></button></div><span class="cal-title" onclick="calendarView=\'month\';renderCalendar()">' + monthNames[month] + " " + year + '</span><div class="cal-nav"><button onclick="calNext()"><span class="material-icons-round">chevron_right</span></button></div></div>';
-
-  html += '<div class="cal-weekdays">';
-  ["Su","Mo","Tu","We","Th","Fr","Sa"].forEach(function(d) { html += '<span>' + d + '</span>'; });
-  html += '</div><div class="cal-days">';
-
-  for (var i = 0; i < startDay; i++) html += '<div class="cal-day other"></div>';
-  for (var d = 1; d <= last.getDate(); d++) {
-    var dt = new Date(year, month, d);
-    var dk = dateKey(dt);
-    var cls = "cal-day";
-    if (sameDay(dt, today)) cls += " today";
-    if (selectedDate && sameDay(dt, selectedDate)) cls += " selected";
-    html += '<div class="' + cls + '" data-date="' + dk + '" onclick="selectCalDate(\'' + dk + '\')">' + d + (msgDates[dk] ? '<span class="dot"></span>' : '') + '</div>';
-  }
-  html += '</div>';
-  calendarEl.innerHTML = html;
-}
-
-function renderCalMonths() {
-  var year = calendarDate.getFullYear();
-  var monthNames = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
-  var now = new Date();
-
-  var html = '<div class="cal-header"><div class="cal-nav"><button onclick="calPrev()"><span class="material-icons-round">chevron_left</span></button></div><span class="cal-title" onclick="calendarView=\'year\';renderCalendar()">' + year + '</span><div class="cal-nav"><button onclick="calNext()"><span class="material-icons-round">chevron_right</span></button></div></div>';
-  html += '<div class="cal-grid">';
-  monthNames.forEach(function(m, i) {
-    var cls = "cal-grid-item";
-    if (year === now.getFullYear() && i === now.getMonth()) cls += " current";
-    html += '<div class="' + cls + '" onclick="calendarDate.setMonth(' + i + ');calendarView=\'day\';renderCalendar()">' + m + '</div>';
-  });
-  html += '</div>';
-  calendarEl.innerHTML = html;
-}
-
-function renderCalYears() {
-  var year = calendarDate.getFullYear();
   var start = year - 5;
-  var now = new Date();
+  var header = node("div", "cal-header");
+  var period = calendarView === "day" ? "月" : calendarView === "month" ? "年" : "十二年";
+  var prev = iconButton("chevron_left", "上一" + period, "cal-nav-btn");
+  var next = iconButton("chevron_right", "下一" + period, "cal-nav-btn");
+  prev.dataset.calendarFocus = "prev";
+  next.dataset.calendarFocus = "next";
 
-  var html = '<div class="cal-header"><div class="cal-nav"><button onclick="calPrev()"><span class="material-icons-round">chevron_left</span></button></div><span class="cal-title">' + start + ' - ' + (start + 11) + '</span><div class="cal-nav"><button onclick="calNext()"><span class="material-icons-round">chevron_right</span></button></div></div>';
-  html += '<div class="cal-grid">';
-  for (var y = start; y < start + 12; y++) {
-    var cls = "cal-grid-item";
-    if (y === now.getFullYear()) cls += " current";
-    html += '<div class="' + cls + '" onclick="calendarDate.setFullYear(' + y + ');calendarView=\'month\';renderCalendar()">' + y + '</div>';
+  function move(direction) {
+    calendarDate = calendarView === "day"
+      ? new Date(year, month + direction, 1)
+      : new Date(year + direction * (calendarView === "year" ? 12 : 1), month, 1);
+    renderCalendar();
   }
-  html += '</div>';
-  calendarEl.innerHTML = html;
+
+  prev.addEventListener("click", function() { move(-1); });
+  next.addEventListener("click", function() { move(1); });
+  var title = calendarView === "year"
+    ? node("span", "cal-title-label", start + "–" + (start + 11) + " 年")
+    : node("button", "cal-title", calendarView === "day" ? year + " 年 " + (month + 1) + " 月" : year + " 年");
+  if (calendarView !== "year") {
+    title.type = "button";
+    title.dataset.calendarFocus = "period";
+    title.setAttribute("aria-label", title.textContent + (calendarView === "day" ? "，选择月份" : "，选择年份"));
+    title.addEventListener("click", function() {
+      calendarView = calendarView === "day" ? "month" : "year";
+      renderCalendar();
+    });
+  }
+  header.append(prev, title, next);
+  var view = node("div", calendarView === "day" ? "cal-days" : "cal-grid");
+  var columns = null;
+
+  if (calendarView === "day") {
+    columns = node("div", "cal-weekdays");
+    ["日", "一", "二", "三", "四", "五", "六"].forEach(function(day) {
+      columns.appendChild(node("span", "", day));
+    });
+    var msgDates = getMessageDates();
+    var first = new Date(year, month, 1).getDay();
+    var last = new Date(year, month + 1, 0).getDate();
+    for (var i = 0; i < first; i++) view.appendChild(node("span"));
+    for (var day = 1; day <= last; day++) {
+      const date = new Date(year, month, day);
+      const key = dateKey(date);
+      const selected = selectedDate && sameDay(date, selectedDate);
+      const current = sameDay(date, today);
+      const button = node("button", "cal-day" + (current ? " today" : "") + (selected ? " selected" : ""), day);
+      button.type = "button";
+      button.dataset.calendarFocus = key;
+      button.setAttribute("aria-label", year + " 年 " + (month + 1) + " 月 " + day + " 日" + (msgDates[key] ? "，有传输记录" : ""));
+      button.setAttribute("aria-pressed", String(Boolean(selected)));
+      if (current) button.setAttribute("aria-current", "date");
+      if (msgDates[key]) button.appendChild(node("span", "dot"));
+      button.addEventListener("click", function() {
+        selectedDate = date;
+        renderChat();
+        if (compactLayout.matches) setSidebarOpen(false, true);
+        renderCalendar();
+      });
+      view.appendChild(button);
+    }
+  } else {
+    var choosingMonth = calendarView === "month";
+    for (let index = 0; index < 12; index++) {
+      const current = choosingMonth ? year === today.getFullYear() && index === today.getMonth() : start + index === today.getFullYear();
+      const button = node("button", "cal-grid-item" + (current ? " current" : ""), (choosingMonth ? index + 1 + " 月" : start + index + " 年"));
+      button.type = "button";
+      button.dataset.calendarFocus = (choosingMonth ? "month-" : "year-") + index;
+      button.addEventListener("click", function() {
+        calendarDate = choosingMonth ? new Date(year, index, 1) : new Date(start + index, month, 1);
+        calendarView = choosingMonth ? "day" : "month";
+        renderCalendar();
+      });
+      view.appendChild(button);
+    }
+  }
+
+  calendarEl.replaceChildren(header);
+  if (columns) calendarEl.appendChild(columns);
+  calendarEl.appendChild(view);
+  if (focusKey) {
+    var focusTarget = calendarEl.querySelector('[data-calendar-focus="' + focusKey + '"]');
+    (focusTarget || view.querySelector(".current, .today") || view.querySelector("button")).focus();
+  }
 }
 
-window.calPrev = function() {
-  if (calendarView === "day") calendarDate.setMonth(calendarDate.getMonth() - 1);
-  else if (calendarView === "month") calendarDate.setFullYear(calendarDate.getFullYear() - 1);
-  else calendarDate.setFullYear(calendarDate.getFullYear() - 12);
-  renderCalendar();
+window.clearSearch = function() {
+  searchQuery = "";
+  searchInput.value = "";
+  renderChat();
+  (sidebarEl.classList.contains("collapsed") ? chatMessages : searchInput).focus();
 };
-window.calNext = function() {
-  if (calendarView === "day") calendarDate.setMonth(calendarDate.getMonth() + 1);
-  else if (calendarView === "month") calendarDate.setFullYear(calendarDate.getFullYear() + 1);
-  else calendarDate.setFullYear(calendarDate.getFullYear() + 12);
-  renderCalendar();
-};
-window.selectCalDate = function(dk) {
-  var parts = dk.split("-");
-  selectedDate = new Date(parseInt(parts[0]), parseInt(parts[1]) - 1, parseInt(parts[2]));
+window.clearDateFilter = function() {
+  selectedDate = null;
   renderCalendar();
   renderChat();
+  chatMessages.focus();
 };
-window.clearSearch = function() { searchQuery = ""; searchInput.value = ""; renderChat(); };
-window.clearDateFilter = function() { selectedDate = null; renderCalendar(); renderChat(); };
 
 // --- File Organizer ---
 function renderFileOrganizer() {
@@ -561,29 +638,45 @@ function renderFileOrganizer() {
     return fileSortDir === "asc" ? va - vb : vb - va;
   });
 
-  // Build HTML
-  var LT = String.fromCharCode(60);
-  var h = "";
-  h += LT + "div class='fo-header'>" + LT + "span class='material-icons-round'>folder_open" + LT + "/span>" + LT + "span class='fo-title'>\u6587\u4EF6\u6574\u7406" + LT + "/span>" + LT + "/div>";
+  var activeControl = fileOrgEl.contains(document.activeElement) ? document.activeElement : null;
+  var nextFocus;
 
-  // Filter chips
-  h += LT + "div class='fo-filters'>";
+  var header = node("div", "fo-header");
+  header.append(iconNode("folder_open"), node("h3", "fo-title", "传输文件"));
+
+  var filters = node("div", "fo-filters");
   FILE_CAT_ORDER.forEach(function(cat) {
-    var active = fileFilter === cat ? " active" : "";
-    h += LT + "button class='fo-chip" + active + "' data-cat='" + cat + "'>" + FILE_CAT_LABELS[cat] + (counts[cat] ? " " + LT + "span class='fo-badge'>" + counts[cat] + LT + "/span>" : "") + LT + "/button>";
+    var active = fileFilter === cat;
+    var chip = node("button", "fo-chip" + (active ? " active" : ""), FILE_CAT_LABELS[cat]);
+    chip.type = "button";
+    chip.dataset.cat = cat;
+    chip.setAttribute("aria-pressed", String(active));
+    if (counts[cat]) chip.appendChild(node("span", "fo-badge", counts[cat]));
+    if (activeControl && activeControl.dataset.cat === cat) nextFocus = chip;
+    filters.appendChild(chip);
   });
-  h += LT + "/div>";
 
-  // Sort controls
-  h += LT + "div class='fo-sort'>";
-  ["time","name","size"].forEach(function(s) {
-    var active = fileSortBy === s ? " active" : "";
-    h += LT + "button class='fo-sort-btn" + active + "' data-sort='" + s + "'>" + FILE_SORT_LABELS[s] + LT + "/button>";
+  var sort = node("div", "fo-sort");
+  sort.setAttribute("role", "group");
+  sort.setAttribute("aria-label", "文件排序");
+  ["time", "name", "size"].forEach(function(by) {
+    var active = fileSortBy === by;
+    var button = node("button", "fo-sort-btn" + (active ? " active" : ""), FILE_SORT_LABELS[by]);
+    button.type = "button";
+    button.dataset.sort = by;
+    button.setAttribute("aria-pressed", String(active));
+    if (activeControl && activeControl.dataset.sort === by) nextFocus = button;
+    sort.appendChild(button);
   });
-  h += LT + "button class='fo-dir-btn' data-dir-toggle title='\u6392\u5E8F\u65B9\u5411'>" + LT + "span class='material-icons-round'>" + (fileSortDir === "asc" ? "arrow_upward" : "arrow_downward") + LT + "/span>" + LT + "/button>";
-  h += LT + "/div>";
+  var ascending = fileSortDir === "asc";
+  var direction = iconButton(ascending ? "arrow_upward" : "arrow_downward",
+    ascending ? "当前升序，切换为降序" : "当前降序，切换为升序", "fo-dir-btn");
+  direction.dataset.dirToggle = "";
+  if (activeControl && "dirToggle" in activeControl.dataset) nextFocus = direction;
+  sort.appendChild(direction);
 
-  fileOrgEl.innerHTML = h;
+  fileOrgEl.replaceChildren(header, filters, sort);
+  if (nextFocus) nextFocus.focus({ preventScroll: true });
   var list = node("div", "fo-list");
   if (!files.length) list.appendChild(node("div", "fo-empty", "暂无文件"));
   files.forEach(function(message) {
@@ -617,6 +710,7 @@ function renderSelectBar() {
 
 function toggleSelectMode() {
   selectMode = !selectMode;
+  selectBtn.setAttribute("aria-pressed", String(selectMode));
   if (!selectMode) {
     selectedMessages.clear();
     selectBtn.classList.remove("active");
@@ -758,7 +852,7 @@ function renderAttachments() {
     row.append(iconNode(item.folder ? "folder" : "attach_file"), name, status);
 
     if (item.status === "error") {
-      const retry = node("button", "attachment-retry", "重试");
+      const retry = node("button", "icon-btn attachment-retry", "重试");
       retry.type = "button";
       retry.setAttribute("aria-label", "重试 " + item.name);
       retry.addEventListener("click", function() {
@@ -768,11 +862,7 @@ function renderAttachments() {
       row.appendChild(retry);
     }
     if (!busy) {
-      const remove = node("button", "attachment-remove");
-      remove.type = "button";
-      remove.title = "移除 " + item.name;
-      remove.setAttribute("aria-label", remove.title);
-      remove.appendChild(iconNode("close"));
+      const remove = iconButton("close", "移除 " + item.name, "attachment-remove");
       remove.addEventListener("click", function() {
         discardNativeSelection(item);
         removeAttachment(target, item);
@@ -969,7 +1059,7 @@ function initEmojiPicker() {
   emojiPicker.addEventListener("click", function(ev) {
     var btn = ev.target.closest("button[data-e]");
     if (!btn) return;
-    var pos = msgInput.selectionStart || msgInput.value.length;
+    var pos = msgInput.selectionStart ?? msgInput.value.length;
     msgInput.value = msgInput.value.slice(0, pos) + btn.dataset.e + msgInput.value.slice(pos);
     msgInput.focus();
     msgInput.setSelectionRange(pos + btn.dataset.e.length, pos + btn.dataset.e.length);
@@ -977,13 +1067,48 @@ function initEmojiPicker() {
 }
 
 // 鈹€鈹€鈹€ Sidebar toggle 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
-sidebarToggle.addEventListener("click", function() {
-  sidebarEl.classList.add("collapsed");
-  sidebarShow.classList.remove("hidden");
+function setSidebarOpen(open, moveFocus) {
+  const modal = open && compactLayout.matches;
+  sidebarEl.classList.toggle("collapsed", !open);
+  sidebarShow.classList.toggle("hidden", open);
+  sidebarShow.setAttribute("aria-expanded", String(open));
+  sidebarScrim.hidden = !modal;
+  $(".top-bar").inert = modal;
+  $(".device-nav").inert = modal;
+  $(".chat-main").inert = modal;
+  if (modal) {
+    sidebarEl.setAttribute("role", "dialog");
+    sidebarEl.setAttribute("aria-modal", "true");
+  } else {
+    sidebarEl.removeAttribute("role");
+    sidebarEl.removeAttribute("aria-modal");
+  }
+  if (moveFocus) (open ? sidebarToggle : sidebarShow).focus();
+}
+
+sidebarToggle.addEventListener("click", function() { setSidebarOpen(false, true); });
+sidebarShow.addEventListener("click", function() { setSidebarOpen(true, true); });
+sidebarScrim.addEventListener("click", function() { setSidebarOpen(false, true); });
+sidebarEl.addEventListener("keydown", function(event) {
+  if (!compactLayout.matches) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    setSidebarOpen(false, true);
+  }
+  if (event.key === "Tab") {
+    const controls = sidebarEl.querySelectorAll("button, input, a[href]");
+    const first = controls[0], last = controls[controls.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
 });
-sidebarShow.addEventListener("click", function() {
-  sidebarEl.classList.remove("collapsed");
-  sidebarShow.classList.add("hidden");
+compactLayout.addEventListener("change", function() {
+  setSidebarOpen(!compactLayout.matches, sidebarEl.contains(document.activeElement) || document.activeElement === sidebarShow);
 });
 
 // 鈹€鈹€鈹€ Search 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
@@ -1061,8 +1186,21 @@ folderInput.addEventListener("change", function() {
     }
   });
 });
-emojiBtn.addEventListener("click", function(e) { e.stopPropagation(); emojiPicker.classList.toggle("hidden"); });
-document.addEventListener("click", function(e) { if (!emojiPicker.contains(e.target) && e.target !== emojiBtn) emojiPicker.classList.add("hidden"); });
+function setEmojiPicker(open) {
+  emojiPicker.classList.toggle("hidden", !open);
+  emojiBtn.setAttribute("aria-expanded", String(open));
+}
+emojiBtn.addEventListener("click", function() { setEmojiPicker(emojiPicker.classList.contains("hidden")); });
+document.addEventListener("click", function(event) {
+  if (!emojiPicker.contains(event.target) && !emojiBtn.contains(event.target)) setEmojiPicker(false);
+});
+$(".emoji-wrapper").addEventListener("keydown", function(event) {
+  if (event.key === "Escape" && !emojiPicker.classList.contains("hidden")) {
+    event.stopPropagation();
+    setEmojiPicker(false);
+    emojiBtn.focus();
+  }
+});
 
 // 鈹€鈹€鈹€ Init 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 initEmojiPicker();
@@ -1087,6 +1225,7 @@ deviceTabsEl.addEventListener("click", function(e) {
     searchQuery = "";
     searchInput.value = "";
     renderDeviceTabs();
+    renderCalendar();
     renderChat();
     renderAttachments();
   }
@@ -1179,11 +1318,13 @@ $("#qrBtn").addEventListener("click", async function() {
   if (existing) { existing.close(); return; }
   var dialog = node("dialog", "qr-dialog qr-overlay");
   var content = node("div");
-  var close = node("button", "icon-btn qr-close");
-  close.setAttribute("aria-label", "关闭");
-  close.appendChild(iconNode("close"));
+  var close = iconButton("close", "关闭配对窗口", "qr-close");
   close.addEventListener("click", function() { dialog.close(); });
-  dialog.append(close, iconNode("qr_code_scanner"), node("h3", "", "连接其他设备"), content);
+  var title = node("h2", "", "连接其他设备");
+  title.id = "qrTitle";
+  dialog.setAttribute("aria-labelledby", title.id);
+  content.setAttribute("role", "status");
+  dialog.append(close, iconNode("qr_code"), title, content);
   dialog.addEventListener("close", function() { dialog.remove(); });
   document.body.appendChild(dialog);
   dialog.showModal();
@@ -1199,10 +1340,10 @@ $("#qrBtn").addEventListener("click", async function() {
       image.alt = "扫码配对";
       var manual = node("section", "qr-manual");
       manual.append(
-        node("h4", "", "手动连接"),
+        node("h3", "", "手动连接"),
         node("p", "", "在另一台设备的浏览器打开这个地址，再在网页的「配对码」输入框里输入下方数字。"),
         node("code", "qr-address", info.url),
-        node("p", "", "手动配对码 " + info.code),
+        node("code", "pairing-number", info.code),
         node("p", "", "配对码 5 分钟内有效，仅供一台新设备使用。")
       );
       content.append(node("p", "", "用另一台设备扫码，浏览器会自动配对。"), image, manual);
@@ -1256,5 +1397,9 @@ chatMessages.addEventListener("click", function(e) {
   }
 });
 
+setSidebarOpen(!compactLayout.matches, false);
+renderDeviceTabs();
+renderCalendar();
+renderFileOrganizer();
+renderChat();
 connect(initialPairCode);
-if (isMobile()) { sidebarEl.classList.add("collapsed"); sidebarShow.classList.remove("hidden"); }

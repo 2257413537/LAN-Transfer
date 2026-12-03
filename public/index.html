@@ -2,37 +2,44 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>LAN Transfer</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet" />
-  <link href="https://fonts.googleapis.com/icon?family=Material+Icons+Round" rel="stylesheet" />
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
   <div id="pairingScreen" class="pairing-screen" hidden>
-    <form id="pairingForm" class="qr-dialog">
-      <h2>配对此设备</h2>
+    <form id="pairingForm" class="qr-dialog" aria-labelledby="pairingTitle">
+      <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#qr_code"></use></svg>
+      <h2 id="pairingTitle">配对此设备</h2>
       <p>请在运行 LAN Transfer 的电脑上点击右上角的二维码，查看「手动连接」下方的 8 位配对码。</p>
       <label for="pairingCode">配对码</label>
-      <input id="pairingCode" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{8}" maxlength="8" required />
-      <button type="submit">连接</button>
+      <input id="pairingCode" aria-describedby="pairingError" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{8}" maxlength="8" required />
+      <button type="submit" class="filled-btn">连接</button>
       <p id="pairingError" role="status"></p>
     </form>
   </div>
   <div id="app" class="app">
-    <!-- Top: device tabs -->
-    <div class="top-bar" id="topBar">
+    <header class="top-bar" id="topBar">
+      <div class="brand">
+        <span class="brand-icon"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#sync_alt"></use></svg></span>
+        <h1>LAN Transfer</h1>
+      </div>
+      <p id="connectionStatus" class="connection-status" role="status">正在连接</p>
+      <div class="top-actions">
+        <button id="sidebarShow" class="icon-btn hidden" type="button" aria-controls="sidebar" aria-expanded="false" title="打开历史记录" aria-label="打开历史记录"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#calendar_today"></use></svg></button>
+        <button id="selectBtn" class="icon-btn select-btn" title="选择消息" aria-label="选择消息" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#checklist"></use></svg></button>
+        <button id="settingsBtn" type="button" class="icon-btn" title="设置" aria-label="设置"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#settings"></use></svg></button>
+        <button id="qrBtn" class="filled-btn qr-btn" type="button" title="连接设备" aria-label="连接设备"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#qr_code"></use></svg><span class="qr-label">连接设备</span></button>
+      </div>
+    </header>
+    <nav class="device-nav" aria-label="设备">
       <div class="top-bar-inner" id="deviceTabs"></div>
-      <button id="selectBtn" class="icon-btn select-btn" title="选择"><span class="material-icons-round">checklist</span></button>
-      <button id="qrBtn" class="icon-btn qr-btn" title="扫码连接"><span class="material-icons-round">qr_code</span></button>
-      <button id="settingsBtn" type="button" class="icon-btn settings-btn" title="设置" aria-label="设置"><span class="material-icons-round" aria-hidden="true">settings</span></button>
-    </div>
+    </nav>
     <dialog id="settingsDialog" class="settings-dialog" aria-labelledby="settingsTitle">
       <header class="settings-header">
         <h2 id="settingsTitle">设置</h2>
-        <form method="dialog"><button type="submit" class="icon-btn" aria-label="关闭设置"><span class="material-icons-round" aria-hidden="true">close</span></button></form>
+        <form method="dialog"><button type="submit" class="icon-btn" aria-label="关闭设置"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#close"></use></svg></button></form>
       </header>
       <section id="quitSettings" class="settings-section hidden" aria-labelledby="quitSettingsTitle">
         <h3 id="quitSettingsTitle">关闭与退出</h3>
@@ -57,23 +64,29 @@
     </dialog>
     <!-- Middle: sidebar + chat -->
     <div class="middle">
-      <aside id="sidebar" class="sidebar">
+      <div id="sidebarScrim" class="sidebar-scrim" hidden></div>
+      <aside id="sidebar" class="sidebar" aria-labelledby="historyTitle">
         <div class="sidebar-header">
-          <input type="text" id="searchInput" class="search-input" placeholder="Search messages..." />
-          <button id="sidebarToggle" class="icon-btn" title="Collapse sidebar">
-            <span class="material-icons-round">chevron_left</span>
+          <h2 id="historyTitle">历史记录</h2>
+          <button id="sidebarToggle" class="icon-btn" type="button" title="关闭历史记录" aria-label="关闭历史记录">
+            <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#close"></use></svg>
           </button>
         </div>
-        <div id="calendarContainer" class="calendar-container"></div>
-        <div id="fileOrganizer" class="file-organizer"></div>
-      </aside>
-      <main class="chat-main">
-        <div id="chatMessages" class="chat-messages">
-          <div class="empty-state" id="emptyState">
-            <span class="material-icons-round">forum</span>
-            <p>Select a device tab to start</p>
-          </div>
+        <div class="sidebar-content">
+          <label class="search-field">
+            <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#search"></use></svg>
+            <input type="search" id="searchInput" class="search-input" placeholder="搜索消息和文件" aria-label="搜索消息和文件" />
+          </label>
+          <section id="calendarContainer" class="calendar-container" aria-label="按日期筛选消息"></section>
+          <section id="fileOrganizer" class="file-organizer" aria-label="传输的文件"></section>
         </div>
+      </aside>
+      <main class="chat-main" aria-labelledby="chatTitle">
+        <header class="chat-header">
+          <h2 id="chatTitle">全部设备</h2>
+          <p id="chatDestination">消息与文件将发送给所有已配对设备</p>
+        </header>
+        <div id="chatMessages" class="chat-messages" aria-label="传输记录" tabindex="0"></div>
         <div class="chat-composer">
           <div id="attachmentDraft" class="attachment-draft hidden">
             <p id="attachmentStatus" class="attachment-status" role="status"></p>
@@ -81,47 +94,44 @@
           </div>
           <div class="chat-input-bar">
             <div class="emoji-wrapper">
-              <button id="emojiBtn" class="icon-btn" title="Emoji">
-                <span class="material-icons-round">emoji_emotions</span>
+              <button id="emojiBtn" class="icon-btn" title="表情" aria-label="表情" aria-expanded="false" aria-controls="emojiPicker">
+                <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#emoji_emotions"></use></svg>
               </button>
               <div id="emojiPicker" class="emoji-picker hidden"></div>
             </div>
             <button id="fileBtn" type="button" class="icon-btn" title="选文件" aria-label="选文件">
-              <span class="material-icons-round" aria-hidden="true">attach_file</span>
+              <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#attach_file"></use></svg>
             </button>
             <button id="folderBtn" type="button" class="icon-btn hidden" title="选文件夹" aria-label="选文件夹">
-              <span class="material-icons-round" aria-hidden="true">folder_open</span>
+              <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#folder_open"></use></svg>
             </button>
             <input type="file" id="fileInput" hidden multiple />
             <input type="file" id="folderInput" hidden webkitdirectory />
-            <input type="text" id="msgInput" class="msg-input" placeholder="Type a message..." maxlength="2000" />
+            <input type="text" id="msgInput" class="msg-input" placeholder="输入消息" aria-label="输入消息" maxlength="2000" />
             <button id="sendBtn" class="icon-btn send-btn" title="发送" aria-label="发送">
-              <span class="material-icons-round" aria-hidden="true">send</span>
+              <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#send"></use></svg>
             </button>
           </div>
         </div>
         <div id="fileDropOverlay" class="file-drop-overlay hidden" aria-hidden="true">
-          <span class="material-icons-round">drive_folder_upload</span>
+          <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#drive_folder_upload"></use></svg>
           <span>松手添加文件或文件夹</span>
         </div>
         <div id="selectActionBar" class="select-action-bar hidden">
           <div class="select-bar-left">
-            <button id="selectAllBtn" class="icon-btn" title="全选/取消全选"><span class="material-icons-round">select_all</span></button>
+            <button id="selectAllBtn" class="icon-btn" title="全选或取消全选" aria-label="全选或取消全选"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#select_all"></use></svg></button>
             <span id="selectCount" class="select-count">已选 0 项</span>
           </div>
           <div class="select-bar-actions">
-            <button id="copySelectedBtn" class="select-action-btn" title="复制"><span class="material-icons-round">content_copy</span><span>复制</span></button>
-            <button id="downloadSelectedBtn" class="select-action-btn" title="批量下载"><span class="material-icons-round">download</span><span>批量下载</span></button>
-            <button id="deleteSelectedBtn" class="select-action-btn danger" title="删除"><span class="material-icons-round">delete</span><span>删除</span></button>
+            <button id="copySelectedBtn" class="select-action-btn" title="复制" aria-label="复制"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#content_copy"></use></svg><span>复制</span></button>
+            <button id="downloadSelectedBtn" class="select-action-btn" title="批量下载" aria-label="批量下载"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#download"></use></svg><span>批量下载</span></button>
+            <button id="deleteSelectedBtn" class="select-action-btn danger" title="删除" aria-label="删除"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#delete"></use></svg><span>删除</span></button>
           </div>
         </div>
       </main>
     </div>
   </div>
-  <button id="sidebarShow" class="sidebar-show-btn hidden" title="Show sidebar">
-    <span class="material-icons-round">calendar_today</span>
-  </button>
-  <div id="toast" class="toast hidden"></div>
+  <div id="toast" class="toast hidden" role="status"></div>
   <script src="/static/app.js"></script>
 </body>
 </html>
