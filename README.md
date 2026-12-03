@@ -67,6 +67,22 @@ python desktop.py
 
 如果已单独启动新版后台服务，桌面窗口会接入该服务。Mac 版仍会应用退出偏好。如果服务由外部工具管理并自动重启，需要在该工具中停止它。应用版本、GitHub 仓库和下载入口可在「设置 → 关于我们」查看。
 
+### QQ 收件箱
+
+在 [QQ 开放平台](https://q.qq.com/qqbot/openclaw/login.html) 创建机器人。在 LAN Transfer 的 `data` 目录创建 `qq-bot.json`，填入机器人凭证并重启服务。
+
+```json
+{"app_id": "你的 AppID", "app_secret": "你的 AppSecret"}
+```
+
+源码运行时使用项目里的 `data` 目录。Mac 打包版默认使用 `~/Library/Application Support/LAN Transfer/data`，Windows 打包版使用应用旁边的 `data`。请限制配置文件的访问权限并在本机保存密钥。
+
+在主机用 `localhost` 打开 LAN Transfer，点「QQ 收件箱」，把页面显示的绑定命令发给机器人。绑定成功后，向机器人私聊发送图片或附件，单个附件上限为 100 MB。电脑需要联网并保持服务运行。QQ 收件箱仅在主机本地界面可见。
+
+绑定后，手机 QQ 和电脑的「QQ 收件箱」可以互发文字。QQ 对主动发送有限制。如果电脑端提示 QQ 拒绝发送，先用手机给机器人发一条消息，然后回电脑重试。电脑上发送的文字会出现在同一个机器人私聊中。
+
+从电脑发文件时，在「QQ 收件箱」点「选文件」或拖入文件，再点发送。电脑向 QQ 发送的单个文件暂限 4 MiB，文件夹可以先压缩成 ZIP。文件由 QQ 机器人发到已绑定的私聊。
+
 ## 从源码打包
 
 ### macOS

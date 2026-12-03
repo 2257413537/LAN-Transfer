@@ -27,6 +27,8 @@ import qrcode
 from aiohttp import web
 from aiohttp.multipart import BodyPartReader
 
+from qq_bot import MAX_QQ_SEND_SIZE, QQInbox
+
 HOST = "0.0.0.0"
 PORT = 8080
 BASE_DIR = Path(__file__).resolve().parent
@@ -51,6 +53,8 @@ PREVIEW_TYPES = {
     ".ico": "image/x-icon",
 }
 LOG = logging.getLogger(__name__)
+QQ_INBOX = "qq-inbox"
+QQ_NAME = "QQ 收件箱"
 
 
 class InstanceAlreadyRunning(RuntimeError):
@@ -128,13 +132,17 @@ def device_type(user_agent):
     return "unknown", "Device", "devices"
 
 
-def can_read(entry, device_id):
+def can_read(entry, device_id, host=False):
+    if entry.get("to_id") == QQ_INBOX:
+        return host
     return entry.get("to_id", "all") == "all" or device_id in (
         entry["from_id"], entry.get("to_id")
     )
 
 
 def can_delete(entry, device_id, host):
+    if entry.get("to_id") == QQ_INBOX:
+        return host
     return entry["from_id"] == device_id or (host and entry.get("to_id", "all") == "all")
 
 
@@ -159,6 +167,9 @@ class TransferState:
             entry["id"]: entry for entry in self.history if entry["type"] == "file"
         }
         self.connections = {}
+        self.host_sockets = set()
+        self.qq_inbox = None
+        self.qq_uploads = set()
         self.code = ""
         self.code_expires = 0
         self.active_uploads = set()
@@ -266,8 +277,20 @@ class TransferState:
             await asyncio.gather(*(send_event(ws, payload) for ws in recipients))
 
     async def publish_message(self, entry):
+        if entry["to_id"] == QQ_INBOX:
+            await self.send_to_host({"action": "new_message", "message": public_message(entry)})
+            return
         recipients = None if entry["to_id"] == "all" else {entry["from_id"], entry["to_id"]}
         await self.send_to({"action": "new_message", "message": public_message(entry)}, recipients)
+
+    async def send_to_host(self, payload):
+        await asyncio.gather(*(send_event(ws, payload) for ws in self.host_sockets))
+
+    def qq_device(self):
+        if self.qq_inbox or any(entry.get("to_id") == QQ_INBOX for entry in self.history):
+            status = self.qq_inbox.status() if self.qq_inbox else {"online": False, "enabled": False}
+            return {"id": QQ_INBOX, "name": QQ_NAME, "type": "qq", "icon": "devices", **status}
+        return None
 
 
 STATE = web.AppKey("transfer_state", TransferState)
@@ -381,7 +404,7 @@ def new_message(state, device_id, target, kind, content, **details):
     return {
         "id": details.pop("id", uuid.uuid4().hex),
         "from_id": device_id, "to_id": target, "type": kind, "content": content,
-        "from_name": state.devices[device_id]["name"],
+        "from_name": QQ_NAME if device_id == QQ_INBOX else state.devices[device_id]["name"],
         "filename": None, "size": None, "timestamp": datetime.now().astimezone().isoformat(),
         **details,
     }
@@ -398,12 +421,18 @@ async def delete_messages(state, ws, device_id, host, ids):
         raise ValueError("You can only delete your own messages. The host can also delete shared messages.")
     state.remove_messages(entries)
     removed = {}
+    inbox_ids = []
     for entry in entries:
         target = entry.get("to_id", "all")
+        if target == QQ_INBOX:
+            inbox_ids.append(entry["id"])
+            continue
         recipients = None if target == "all" else frozenset((entry["from_id"], target))
         removed.setdefault(recipients, []).append(entry["id"])
     for recipients, ids_removed in removed.items():
         await state.send_to({"action": "messages_deleted", "ids": ids_removed}, recipients)
+    if inbox_ids:
+        await state.send_to_host({"action": "messages_deleted", "ids": inbox_ids})
     await send_event(ws, {"action": "delete_confirmed", "ids": ids})
 
 
@@ -432,12 +461,17 @@ async def ws_handler(request):
     sockets = state.connections.setdefault(device_id, set())
     was_online = bool(sockets)
     sockets.add(ws)
+    if host:
+        state.host_sockets.add(ws)
     try:
+        devices = [state.public_device(key) for key in state.devices]
+        if host and (inbox := state.qq_device()):
+            devices.append(inbox)
         await send_event(ws, {
             "action": "registered", "device_id": device_id, "host": host,
-            "devices": [state.public_device(key) for key in state.devices],
+            "devices": devices,
             "history": [
-                public_message(entry) for entry in state.history if can_read(entry, device_id)
+                public_message(entry) for entry in state.history if can_read(entry, device_id, host)
             ][-1000:],
         })
         if not was_online:
@@ -459,6 +493,23 @@ async def ws_handler(request):
                     entry = new_message(state, device_id, target, "text", content.strip())
                     state.append_message(entry)
                     await state.publish_message(entry)
+                elif action == "send_qq_text":
+                    if not host or not state.qq_inbox:
+                        raise ValueError("请在运行 LAN Transfer 的电脑上连接 QQ")
+                    content = data.get("content")
+                    if not isinstance(content, str) or not 1 <= len(content.strip()) <= 2000:
+                        raise ValueError("请输入 1–2000 个字符")
+                    content = content.strip()
+                    await state.qq_inbox.send_text(content)
+                    entry = new_message(state, device_id, QQ_INBOX, "text", content)
+                    try:
+                        state.append_message(entry)
+                    except OSError:
+                        LOG.exception("Could not save sent QQ message")
+                        await send_event(ws, {"action": "qq_text_sent", "saved": False})
+                    else:
+                        await send_event(ws, {"action": "qq_text_sent", "saved": True})
+                        await state.publish_message(entry)
                 elif action == "delete_messages":
                     await delete_messages(state, ws, device_id, host, data.get("ids"))
                 elif action == "delete_device":
@@ -472,6 +523,7 @@ async def ws_handler(request):
                 LOG.exception("WebSocket operation failed")
                 await send_event(ws, {"action": "error", "request": action, "message": "Could not update storage"})
     finally:
+        state.host_sockets.discard(ws)
         sockets.discard(ws)
         if not sockets:
             state.connections.pop(device_id, None)
@@ -493,11 +545,13 @@ def attachment_id(device_id, upload_id):
     return digest(f"{device_id}:{upload_id}")[:32]
 
 
-async def store_upload(state, device_id, target, upload_id, write, *, folder=False):
+async def store_upload(state, device_id, target, upload_id, write, *, folder=False, relay=None):
+    inbox = device_id == target == QQ_INBOX
     temporary = destination = None
     committed = False
     try:
-        require_target(state, target)
+        if not inbox and relay is None:
+            require_target(state, target)
         file_id = attachment_id(device_id, upload_id)
         existing = state.files.get(file_id)
         if existing:
@@ -520,8 +574,9 @@ async def store_upload(state, device_id, target, upload_id, write, *, folder=Fal
                 os.fsync(output.fileno())
                 size = output.tell()
 
-            require_target(state, target)
-            if device_id not in state.devices:
+            if not inbox and relay is None:
+                require_target(state, target)
+            if not inbox and device_id not in state.devices:
                 raise web.HTTPUnauthorized(text="设备已断开配对")
             blob = state.upload_dir / f"{file_id}.blob"
             temporary.replace(blob)
@@ -532,7 +587,17 @@ async def store_upload(state, device_id, target, upload_id, write, *, folder=Fal
                 state, device_id, target, "file", blob.name,
                 id=file_id, filename=filename, size=size, **details,
             )
-            state.append_message(entry)
+            if relay is not None:
+                await relay(blob, filename)
+            try:
+                state.append_message(entry)
+            except OSError:
+                if relay is None:
+                    raise
+                # QQ already accepted this file. Keep the receipt in memory to avoid a duplicate on retry.
+                LOG.exception("Could not save sent QQ attachment history")
+                state.history.append(entry)
+                state.files[entry["id"]] = entry
             committed = True
         finally:
             if not committed and (leftover := destination or temporary):
@@ -550,13 +615,20 @@ async def store_upload(state, device_id, target, upload_id, write, *, folder=Fal
     return entry
 
 
-async def write_file_upload(request, output):
+def write_file_chunk(output, chunk, max_size):
+    if max_size is not None and output.tell() + len(chunk) > max_size:
+        raise web.HTTPRequestEntityTooLarge(max_size=max_size, actual_size=output.tell() + len(chunk),
+                                            text="发往 QQ 的文件不能超过 4 MiB")
+    output.write(chunk)
+
+
+async def write_file_upload(request, output, max_size=None):
     reader = await request.multipart()
     field = await reader.next()
     if not isinstance(field, BodyPartReader) or field.name != "file" or field.filename is None:
         raise ValueError("缺少文件")
     while chunk := await field.read_chunk(UPLOAD_CHUNK_SIZE):
-        output.write(chunk)
+        write_file_chunk(output, chunk, max_size)
     if await reader.next() is not None:
         raise ValueError("每次上传只接收一个文件")
     return display_filename(field.filename)
@@ -670,6 +742,15 @@ async def write_local_folder(root, archive, upload_dir):
 
 async def upload_handler(request):
     device_id = require_device(request)
+    state = request.app[STATE]
+    target = request.query.get("to", "all")
+    relay = None
+    max_size = None
+    if target == QQ_INBOX:
+        if not is_host(request) or not state.qq_inbox:
+            raise web.HTTPForbidden(text="请在运行 LAN Transfer 的电脑上连接 QQ")
+        relay = state.qq_inbox.send_file
+        max_size = MAX_QQ_SEND_SIZE
     selection = request.query.get("selection")
     picker = request.app[NATIVE_FOLDER_PICKER]
     if selection is not None and not is_host(request):
@@ -677,22 +758,35 @@ async def upload_handler(request):
 
     async def write(output):
         if selection is None:
-            return await write_file_upload(request, output)
+            return await write_file_upload(request, output, max_size)
         path = picker.get(selection)
         if path is None or not stat.S_ISREG(local_entry_mode(path)):
             raise ValueError("所选文件已不可用")
         with path.open("rb") as source:
             while chunk := source.read(UPLOAD_CHUNK_SIZE):
-                output.write(chunk)
+                write_file_chunk(output, chunk, max_size)
                 await asyncio.sleep(0)
         return display_filename(path.name)
 
-    entry = await store_upload(
-        request.app[STATE], device_id, request.query.get("to", "all"), request.query.get("upload_id"),
-        write,
-    )
-    if selection is not None:
-        picker.discard(selection)
+    async def upload():
+        entry = await store_upload(state, device_id, target, request.query.get("upload_id"), write, relay=relay)
+        if selection is not None:
+            picker.discard(selection)
+        return entry
+
+    if relay is None:
+        entry = await upload()
+    else:
+        task = asyncio.create_task(upload())
+        state.qq_uploads.add(task)
+
+        def upload_finished(done):
+            state.qq_uploads.discard(done)
+            if not done.cancelled():
+                done.exception()
+
+        task.add_done_callback(upload_finished)
+        entry = await asyncio.shield(task)
     return web.json_response({"ok": True, "message": public_message(entry)})
 
 
@@ -729,7 +823,7 @@ async def serve_file(request, preview=False):
     state = request.app[STATE]
     file_id = request.match_info["file_id"]
     entry = state.files.get(file_id) if FILE_ID.fullmatch(file_id) else None
-    if not entry or not can_read(entry, device_id):
+    if not entry or not can_read(entry, device_id, is_host(request)):
         raise web.HTTPNotFound(text="File not found")
     path = state.file_path(entry)
     if not path:
@@ -920,6 +1014,40 @@ def create_app(
     app = web.Application(middlewares=[protect_request])
     app[NATIVE_FOLDER_PICKER] = native_folder_picker or NativeFolderPicker()
     app.cleanup_ctx.append(storage_context)
+
+    async def qq_context(app):
+        state = app[STATE]
+
+        async def receive(upload_id, write):
+            async def write_safely(output):
+                return display_filename(await write(output))
+
+            return await store_upload(state, QQ_INBOX, QQ_INBOX, upload_id, write_safely)
+
+        async def receive_text(message_id, content):
+            if any(entry["id"] == message_id for entry in state.history):
+                return
+            entry = new_message(state, QQ_INBOX, QQ_INBOX, "text", content, id=message_id)
+            state.append_message(entry)
+            await state.publish_message(entry)
+
+        async def update():
+            await state.send_to_host({"action": "device_update", "device": state.qq_device()})
+
+        inbox = QQInbox.from_config(data_dir, receive, update, save_json, receive_text=receive_text)
+        state.qq_inbox = inbox
+        if not inbox:
+            yield
+            return
+        task = asyncio.create_task(inbox.run())
+        try:
+            yield
+        finally:
+            await asyncio.gather(*state.qq_uploads, return_exceptions=True)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    app.cleanup_ctx.append(qq_context)
     app.router.add_get("/ws", ws_handler)
     app.router.add_post("/api/session", session_handler)
     app.router.add_post(ACTIVATION_PATH, activate_handler)

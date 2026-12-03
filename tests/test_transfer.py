@@ -5,7 +5,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from urllib.parse import quote
 
 from aiohttp import CookieJar, FormData, WSServerHandshakeError
@@ -13,6 +13,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from aiohttp import web
 
 import server
+from qq_bot import QQRequestRejected
 
 
 class TransferTests(unittest.IsolatedAsyncioTestCase):
@@ -227,6 +228,124 @@ class TransferTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await peer.get(url)).status, 404)
         self.assertEqual(list((self.root / "uploads").iterdir()), [])
         self.assertEqual(server.load_json(self.root / "data" / "messages.json", None), [])
+
+    async def test_qq_inbox_pairing_upload_and_host_only_access(self):
+        state = self.app[server.STATE]
+
+        async def receive(upload_id, write):
+            return await server.store_upload(state, server.QQ_INBOX, server.QQ_INBOX, upload_id, write)
+
+        receive_text = AsyncMock()
+        inbox = state.qq_inbox = server.QQInbox(
+            "123", "secret", self.root / "data", receive, AsyncMock(), server.save_json,
+            receive_text=receive_text,
+        )
+        await self.pair(self.host, host=True)
+        peer = await self.client()
+        await self.pair(peer)
+        host_ws, host = await self.socket(self.host, host=True)
+        peer_ws, guest = await self.socket(peer)
+        self.assertEqual(host["devices"][-1]["pair_code"], inbox.pair_code)
+        self.assertNotIn(server.QQ_INBOX, [device["id"] for device in guest["devices"]])
+
+        content = b"QQ attachment"
+
+        async def download(_, attachment, output):
+            output.write(content)
+            return attachment["filename"]
+
+        paired = {"author": {"user_openid": "owner"}, "id": "pair", "content": f"绑定 {inbox.pair_code}"}
+        message = {"author": paired["author"], "id": "file", "attachments": [{"filename": "test.pdf"}]}
+        with patch.object(inbox, "api", new_callable=AsyncMock) as api, patch.object(inbox, "download", download):
+            await inbox.handle_message(None, paired)
+            self.assertIsNone(inbox.pair_code)
+            await inbox.handle_message(None, {**message, "author": {"user_openid": "other"}})
+            self.assertEqual(state.history, [])
+            await inbox.handle_message(None, message)
+            await inbox.handle_message(None, message)
+            self.assertEqual(len(state.history), 1)
+            self.assertIn("已保存 1 个附件", api.call_args.kwargs["json"]["content"])
+
+        file_id = (await self.event(host_ws, "new_message"))["message"]["id"]
+        url = f"/api/download/{file_id}"
+        response = await self.host.get(url)
+        self.assertEqual(await response.read(), content)
+        self.assertEqual((await peer.get(url, headers=self.lan_headers)).status, 404)
+        await peer_ws.send_json({"action": "send_message", "to": server.QQ_INBOX, "content": "test"})
+        for _ in range(10):
+            event = await peer_ws.receive_json(timeout=3)
+            self.assertNotEqual(event["action"], "new_message")
+            if event["action"] == "error":
+                break
+        self.assertEqual(event["action"], "error")
+        _, reconnected_guest = await self.socket(peer)
+        self.assertEqual(reconnected_guest["history"], [])
+        await host_ws.send_json({"action": "delete_messages", "ids": [file_id]})
+        self.assertEqual((await self.event(host_ws, "delete_confirmed"))["ids"], [file_id])
+        self.assertEqual((await self.host.get(url)).status, 404)
+
+        inbox.http = object()
+        inbox.online = True
+        await peer_ws.send_json({"action": "send_qq_text", "content": "guest attempt"})
+        self.assertEqual((await self.event(peer_ws, "error"))["request"], "send_qq_text")
+        with patch.object(inbox, "api", new_callable=AsyncMock, return_value={"id": "qq-id"}) as api:
+            await inbox.handle_message(None, {"author": paired["author"], "id": "text", "content": "手机消息"})
+            receive_text.assert_awaited_once()
+            self.assertEqual(receive_text.call_args.args[1], "手机消息")
+            api.assert_not_awaited()
+
+            await host_ws.send_json({"action": "send_qq_text", "content": "电脑消息"})
+            self.assertTrue((await self.event(host_ws, "qq_text_sent"))["saved"])
+            sent = (await self.event(host_ws, "new_message"))["message"]
+            self.assertEqual(sent["content"], "电脑消息")
+            self.assertEqual(api.call_args.args[2], "/v2/users/owner/messages")
+            self.assertEqual(api.call_args.kwargs["json"], {
+                "msg_type": 0, "content": "电脑消息", "msg_id": "text", "msg_seq": 1,
+            })
+
+            inbox.reply_window = None
+            api.side_effect = QQRequestRejected("unavailable")
+            await host_ws.send_json({"action": "send_qq_text", "content": "主动消息"})
+            rejection = await self.event(host_ws, "error")
+            self.assertIn("主动发送", rejection["message"])
+            self.assertNotIn("msg_id", api.call_args.kwargs["json"])
+            self.assertEqual([entry["content"] for entry in state.history], ["电脑消息"])
+            _, guest = await self.socket(peer)
+            self.assertEqual(guest["history"], [])
+
+        upload_id = "a" * 32
+
+        async def upload_to_qq(client, data, headers=None):
+            body = FormData()
+            body.add_field("file", io.BytesIO(data), filename="demo.txt")
+            return await client.post(f"/api/upload?to={server.QQ_INBOX}&upload_id={upload_id}",
+                                     data=body, headers=headers)
+
+        with patch.object(inbox, "api", new_callable=AsyncMock) as api:
+            self.assertEqual((await upload_to_qq(peer, b"blocked", self.lan_headers)).status, 403)
+            self.assertEqual((await upload_to_qq(self.host, b"x" * (server.MAX_QQ_SEND_SIZE + 1))).status, 413)
+            api.assert_not_awaited()
+
+            api.side_effect = QQRequestRejected("unavailable")
+            self.assertEqual((await upload_to_qq(self.host, b"QQ file")).status, 400)
+            self.assertEqual(list(state.upload_dir.iterdir()), [])
+            api.reset_mock()
+            api.side_effect = [{"file_info": "opaque-token"}, {"id": "outgoing-attachment"}]
+            response = await upload_to_qq(self.host, b"QQ file")
+            self.assertEqual(response.status, 200, await response.text())
+            entry = (await response.json())["message"]
+            self.assertEqual(entry["filename"], "demo.txt")
+            self.assertEqual(api.call_args_list[0].args[2], "/v2/users/owner/files")
+            self.assertEqual(api.call_args_list[0].kwargs["json"], {
+                "file_type": 4, "file_name": "demo.txt", "file_data": "UVEgZmlsZQ==", "srv_send_msg": False,
+            })
+            self.assertEqual(api.call_args_list[1].kwargs["json"]["media"], {"file_info": "opaque-token"})
+            repeated = await upload_to_qq(self.host, b"QQ file")
+            self.assertEqual((await repeated.json())["message"]["id"], entry["id"])
+            self.assertEqual(api.await_count, 2)
+            url = f"/api/download/{entry['id']}"
+            self.assertEqual(await (await self.host.get(url)).read(), b"QQ file")
+            self.assertEqual((await peer.get(url, headers=self.lan_headers)).status, 404)
 
     async def test_download_legacy_attachment_after_restart(self):
         session = (await self.pair(self.host, host=True)).cookies[server.SESSION_COOKIE].value

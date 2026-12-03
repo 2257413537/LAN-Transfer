@@ -10,6 +10,10 @@ if (initialPairCode) history.replaceState(null, "", location.pathname + location
 let devices = {};
 let allHistory = [];
 let selectedDeviceId = "all";
+const QQ_INBOX = "qq-inbox";
+let qqDraft = "";
+let lanDraft = "";
+let pendingQQText = "";
 let selectedDate = null;
 let searchQuery = "";
 let calendarView = "day";
@@ -233,7 +237,10 @@ async function connect(code) {
       setConnectionStatus("正在重新连接", false);
       if (pendingDelete) showToast("连接中断，正在重新同步删除结果");
       pendingDelete = false;
+      if (pendingQQText) showToast("连接中断，请先在手机 QQ 确认消息是否送达");
+      pendingQQText = "";
       renderSelectBar();
+      renderAttachments();
       setTimeout(connect, 2000);
     };
   } catch (error) {
@@ -261,6 +268,22 @@ function readyToSend() {
   return myDeviceId && ws && ws.readyState === WebSocket.OPEN;
 }
 
+function selectConversation(target) {
+  if (selectedDeviceId !== QQ_INBOX && target === QQ_INBOX) {
+    lanDraft = msgInput.value;
+    msgInput.value = qqDraft;
+  } else if (selectedDeviceId === QQ_INBOX && target !== QQ_INBOX) {
+    qqDraft = msgInput.value;
+    msgInput.value = lanDraft;
+  }
+  selectedDeviceId = target;
+}
+
+function canSendQQ() {
+  const inbox = devices[QQ_INBOX];
+  return readyToSend() && inbox && inbox.enabled && inbox.online && !inbox.pair_code;
+}
+
 function handleServerMessage(data) {
   switch (data.action) {
     case "registered":
@@ -273,7 +296,7 @@ function handleServerMessage(data) {
       allHistory = data.history || [];
       var visibleIds = new Set(allHistory.map(function(item) { return item.id; }));
       selectedMessages = new Set(Array.from(selectedMessages).filter(function(id) { return visibleIds.has(id); }));
-      if (selectedDeviceId !== "all" && !devices[selectedDeviceId]) selectedDeviceId = "all";
+      if (selectedDeviceId !== "all" && !devices[selectedDeviceId]) selectConversation("all");
       attachmentDrafts.forEach(function(_, target) {
         if (target !== "all" && !devices[target]) discardAttachmentDraft(target);
       });
@@ -286,6 +309,7 @@ function handleServerMessage(data) {
     case "device_update":
       devices[data.device.id] = data.device;
       renderDeviceTabs();
+      if (data.device.id === QQ_INBOX && selectedDeviceId === QQ_INBOX) renderAttachments();
       break;
     case "new_message":
       if (allHistory.some(function(item) { return item.id === data.message.id; })) break;
@@ -298,7 +322,7 @@ function handleServerMessage(data) {
     case "device_deleted":
       delete devices[data.device_id];
       discardAttachmentDraft(data.device_id);
-      if (selectedDeviceId === data.device_id) { selectedDeviceId = "all"; renderChat(); }
+      if (selectedDeviceId === data.device_id) { selectConversation("all"); renderChat(); }
       renderDeviceTabs();
       renderAttachments();
       break;
@@ -309,10 +333,24 @@ function handleServerMessage(data) {
       renderSelectBar();
       showToast("已删除 " + data.ids.length + " 项");
       break;
+    case "qq_text_sent":
+      if (selectedDeviceId === QQ_INBOX) {
+        if (msgInput.value.trim() === pendingQQText) msgInput.value = "";
+      } else if (qqDraft.trim() === pendingQQText) {
+        qqDraft = "";
+      }
+      pendingQQText = "";
+      renderAttachments();
+      if (!data.saved) showToast("QQ 已收到消息，但电脑未能保存发送记录");
+      break;
     case "error":
       if (data.request === "delete_messages") {
         pendingDelete = false;
         renderSelectBar();
+      }
+      if (data.request === "send_qq_text") {
+        pendingQQText = "";
+        renderAttachments();
       }
       showToast(data.message);
       break;
@@ -348,7 +386,7 @@ function renderDeviceTabs() {
     group.appendChild(tab);
     if (device.id !== "all") {
       tab.appendChild(node("span", "tab-dot " + (device.online ? "online" : "offline")));
-      if (isHost && !device.online) {
+      if (isHost && !device.online && device.id !== QQ_INBOX) {
         var remove = iconButton("close", "移除 " + device.name, "tab-delete");
         remove.dataset.delid = device.id;
         group.appendChild(remove);
@@ -369,15 +407,24 @@ function renderDeviceTabs() {
 
   var selected = devices[selectedDeviceId];
   $("#chatTitle").textContent = selected ? selected.name : "全部设备";
-  $("#chatDestination").textContent = selected
-    ? (selected.online ? "设备在线" : "设备离线") + " · 仅此设备可接收"
-    : "消息与文件将发送给所有已配对设备";
+  var destination = $("#chatDestination");
+  if (selectedDeviceId === QQ_INBOX && selected) {
+    destination.textContent = selected.error || (!selected.enabled ? "QQ 收发已关闭" :
+      !selected.online ? "正在连接 QQ" : selected.pair_code ?
+      "给 QQ 机器人发送「绑定 " + selected.pair_code + "」" : "已连接 · 与 QQ 机器人私聊");
+  } else {
+    destination.textContent = selected
+      ? (selected.online ? "设备在线" : "设备离线") + " · 仅此设备可接收"
+      : "消息与文件将发送给所有已配对设备";
+  }
 }
 
 function getFilteredMessages() {
   var msgs;
   if (selectedDeviceId === "all") {
-    msgs = allHistory.slice();
+    msgs = allHistory.filter(function(m) { return m.to_id !== QQ_INBOX; });
+  } else if (selectedDeviceId === QQ_INBOX) {
+    msgs = allHistory.filter(function(m) { return m.to_id === QQ_INBOX; });
   } else {
     msgs = allHistory.filter(function(m) {
       return (m.from_id === selectedDeviceId && m.to_id === myDeviceId) ||
@@ -420,7 +467,7 @@ function renderChat() {
       lastDate = date;
     }
 
-    var self = message.from_id === myDeviceId;
+    var self = message.to_id === QQ_INBOX ? message.from_id !== QQ_INBOX : message.from_id === myDeviceId;
     var device = devices[message.from_id];
     var name = self ? "我" : (device ? device.name : message.from_name || "设备");
     var row = node("div", "msg-row " + (self ? "self" : "other"));
@@ -791,6 +838,16 @@ function sendMessage() {
     return item.status === "ready" || item.status === "error";
   });
   if (attachmentReads.has(target) || (!text && !attachments.length)) return;
+  if (target === QQ_INBOX) {
+    if (pendingQQText || !canSendQQ()) return;
+    if (text) {
+      ws.send(JSON.stringify({ action: "send_qq_text", content: text }));
+      pendingQQText = text;
+    }
+    if (attachments.length) queueAttachments(target, attachments);
+    renderAttachments();
+    return;
+  }
   if (!readyToSend()) { showToast("尚未连接，请稍后重试"); return; }
   if (text) {
     ws.send(JSON.stringify({ action: "send_message", to: target, content: text }));
@@ -800,6 +857,12 @@ function sendMessage() {
 }
 
 function addAttachments(target, items) {
+  if (target === QQ_INBOX) {
+    const folders = items.filter(function(item) { return item.folder; });
+    folders.forEach(discardNativeSelection);
+    if (folders.length) showToast("请先把文件夹压缩成 ZIP，再发到 QQ");
+    items = items.filter(function(item) { return !item.folder; });
+  }
   if (target !== "all" && !devices[target]) {
     items.forEach(discardNativeSelection);
     return;
@@ -835,6 +898,9 @@ function removeAttachment(target, item) {
 
 function renderAttachments() {
   const target = selectedDeviceId;
+  const qq = target === QQ_INBOX;
+  folderBtn.hidden = qq;
+  msgInput.placeholder = qq ? "发送到QQ" : "输入消息";
   const items = attachmentDrafts.get(target) || [];
   const reading = attachmentReads.has(target);
   const fragment = document.createDocumentFragment();
@@ -856,7 +922,7 @@ function renderAttachments() {
       retry.type = "button";
       retry.setAttribute("aria-label", "重试 " + item.name);
       retry.addEventListener("click", function() {
-        if (!readyToSend()) { showToast("尚未连接，请稍后重试"); return; }
+        if (qq ? !canSendQQ() : !readyToSend()) { showToast("尚未连接，请稍后重试"); return; }
         queueAttachments(target, [item]);
       });
       row.appendChild(retry);
@@ -875,7 +941,7 @@ function renderAttachments() {
   attachmentStatus.textContent = reading ? "正在读取附件…" : "";
   attachmentStatus.classList.toggle("hidden", !reading);
   attachmentDraft.classList.toggle("hidden", !items.length && !reading);
-  sendBtn.disabled = reading;
+  sendBtn.disabled = reading || (qq && (Boolean(pendingQQText) || !canSendQQ()));
 }
 
 async function uploadAttachment(target, item) {
@@ -1220,7 +1286,7 @@ deviceTabsEl.addEventListener("click", function(e) {
   // Otherwise treat as tab selection
   var tabEl = e.target.closest(".tab");
   if (tabEl) {
-    selectedDeviceId = tabEl.dataset.id;
+    selectConversation(tabEl.dataset.id);
     selectedDate = null;
     searchQuery = "";
     searchInput.value = "";
