@@ -24,6 +24,7 @@ build_args=(
     --osx-bundle-identifier com.lantransfer.desktop
     --icon public/app.ico
     --add-data public:public
+    --add-data VERSION:.
 )
 
 # The Codex Python distribution loads this distrust list next to ssl.py.

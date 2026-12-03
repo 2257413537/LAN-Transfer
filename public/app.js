@@ -749,7 +749,7 @@ function renderAttachments() {
     const row = node("li", "attachment-item");
     const name = node("span", "attachment-name", item.name);
     name.title = item.name;
-    let detail = item.folder ? "文件夹" : formatSize(item.file.size) || "0 B";
+    let detail = item.folder ? "文件夹" : formatSize(item.selection ? item.size : item.file.size) || "0 B";
     if (item.status === "queued") detail = "等待上传";
     if (item.status === "uploading") detail = "正在上传…";
     if (item.status === "error") detail = item.error;
@@ -1018,7 +1018,21 @@ fileInput.addEventListener("change", function() {
 if ("webkitdirectory" in folderInput) folderBtn.classList.remove("hidden");
 window.addEventListener("pywebviewready", function() {
   if (window.pywebview.api.choose_folder) folderBtn.classList.remove("hidden");
+  receiveMenuDrops();
 });
+document.addEventListener("lan-transfer-menu-drop", receiveMenuDrops);
+
+async function receiveMenuDrops() {
+  const api = window.pywebview && window.pywebview.api;
+  if (!api || !api.take_menu_drops) return;
+  const target = selectedDeviceId;
+  await readAttachments(target, async function() {
+    const drop = await api.take_menu_drops();
+    if (!drop) return;
+    addAttachments(target, drop.items);
+    if (drop.failed) showToast("有 " + drop.failed + " 项无法读取，请拖入普通文件");
+  });
+}
 folderBtn.addEventListener("click", function() {
   const target = selectedDeviceId;
   const nativeApi = window.pywebview && window.pywebview.api;
@@ -1097,6 +1111,66 @@ fileOrgEl.addEventListener("click", function(e) {
     fileSortDir = fileSortDir === "asc" ? "desc" : "asc";
     renderFileOrganizer();
     return;
+  }
+});
+
+const settingsDialog = $("#settingsDialog");
+const quitBehavior = $("#quitBehavior");
+let appVersionLoaded = false;
+
+$("#settingsBtn").addEventListener("click", async function() {
+  settingsDialog.showModal();
+  if (!appVersionLoaded) {
+    try {
+      const response = await fetch("/api/app-info");
+      if (response.ok) {
+        const info = await response.json();
+        $("#appVersion").textContent = info.version || "";
+        appVersionLoaded = true;
+      }
+    } catch (error) {
+      console.error(error);
+    }
+  }
+  const api = window.pywebview && window.pywebview.api;
+  if (!api || !api.get_quit_behavior) return;
+  $("#quitSettings").classList.remove("hidden");
+  const errorMessage = $("#quitBehaviorError");
+  quitBehavior.disabled = true;
+  errorMessage.textContent = "";
+  try {
+    quitBehavior.value = await api.get_quit_behavior();
+  } catch (error) {
+    errorMessage.textContent = "无法读取退出设置";
+    return;
+  }
+  quitBehavior.disabled = false;
+});
+
+quitBehavior.addEventListener("change", async function() {
+  quitBehavior.disabled = true;
+  const errorMessage = $("#quitBehaviorError");
+  errorMessage.textContent = "";
+  try {
+    await window.pywebview.api.set_quit_behavior(quitBehavior.value);
+  } catch (error) {
+    errorMessage.textContent = "无法保存退出设置";
+    try {
+      quitBehavior.value = await window.pywebview.api.get_quit_behavior();
+    } catch (readError) {
+      console.error(readError);
+    }
+  } finally {
+    quitBehavior.disabled = false;
+  }
+});
+
+settingsDialog.addEventListener("click", function(event) {
+  const link = event.target.closest("[data-about-link]");
+  const api = window.pywebview && window.pywebview.api;
+  if (link && api && api.open_about_link) {
+    event.preventDefault();
+    api.open_about_link(link.dataset.aboutLink).catch(function() { showToast("无法打开链接"); });
   }
 });
 

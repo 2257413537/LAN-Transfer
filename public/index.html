@@ -27,7 +27,34 @@
       <div class="top-bar-inner" id="deviceTabs"></div>
       <button id="selectBtn" class="icon-btn select-btn" title="选择"><span class="material-icons-round">checklist</span></button>
       <button id="qrBtn" class="icon-btn qr-btn" title="扫码连接"><span class="material-icons-round">qr_code</span></button>
+      <button id="settingsBtn" type="button" class="icon-btn settings-btn" title="设置" aria-label="设置"><span class="material-icons-round" aria-hidden="true">settings</span></button>
     </div>
+    <dialog id="settingsDialog" class="settings-dialog" aria-labelledby="settingsTitle">
+      <header class="settings-header">
+        <h2 id="settingsTitle">设置</h2>
+        <form method="dialog"><button type="submit" class="icon-btn" aria-label="关闭设置"><span class="material-icons-round" aria-hidden="true">close</span></button></form>
+      </header>
+      <section id="quitSettings" class="settings-section hidden" aria-labelledby="quitSettingsTitle">
+        <h3 id="quitSettingsTitle">关闭与退出</h3>
+        <label for="quitBehavior">关闭窗口或按 ⌘Q 时</label>
+        <select id="quitBehavior" aria-describedby="quitBehaviorHelp">
+          <option value="ask">每次询问</option>
+          <option value="stop">停止服务并退出</option>
+          <option value="background">保持后台运行</option>
+        </select>
+        <p id="quitBehaviorHelp">保持后台运行时，可以从 Mac 菜单栏重新打开窗口。</p>
+        <p id="quitBehaviorError" class="settings-error" role="status"></p>
+      </section>
+      <section class="settings-section" aria-labelledby="aboutTitle">
+        <h3 id="aboutTitle">关于我们</h3>
+        <p>LAN Transfer <span id="appVersion"></span></p>
+        <div class="settings-links">
+          <a href="https://github.com/2257413537/LAN-Transfer" target="_blank" rel="noopener noreferrer" data-about-link="repository">GitHub 仓库</a>
+          <a href="https://github.com/2257413537/LAN-Transfer/releases" target="_blank" rel="noopener noreferrer" data-about-link="releases">发布页</a>
+          <a href="https://github.com/2257413537/LAN-Transfer/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" data-about-link="license">许可证</a>
+        </div>
+      </section>
+    </dialog>
     <!-- Middle: sidebar + chat -->
     <div class="middle">
       <aside id="sidebar" class="sidebar">

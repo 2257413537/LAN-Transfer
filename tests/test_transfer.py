@@ -10,6 +10,7 @@ from urllib.parse import quote
 
 from aiohttp import CookieJar, FormData, WSServerHandshakeError
 from aiohttp.test_utils import TestClient, TestServer
+from aiohttp import web
 
 import server
 
@@ -57,6 +58,106 @@ class TransferTests(unittest.IsolatedAsyncioTestCase):
         ws = await client.ws_connect("/ws", headers={} if host else self.lan_headers)
         registration = await self.event(ws, "registered")
         return ws, registration
+
+    async def test_about_version_is_available_without_pairing(self):
+        response = await self.host.get("/api/app-info")
+        self.assertEqual(response.status, 200)
+        self.assertEqual(await response.json(), {
+            "version": (server.BASE_DIR / "VERSION").read_text(encoding="utf-8").strip(),
+        })
+
+    async def test_existing_instance_handoff_requires_token_and_local_host(self):
+        instance_file = self.root / "data" / server.INSTANCE_INFO
+        marker = server.load_json(instance_file, None)
+        self.assertEqual(marker["port"], server.PORT)
+        self.assertEqual((await self.host.post(server.ACTIVATION_PATH)).status, 403)
+        headers = {server.ACTIVATION_HEADER: marker["token"]}
+        denied = await self.host.post(server.ACTIVATION_PATH, headers={**headers, **self.lan_headers})
+        self.assertEqual(denied.status, 403)
+        allowed = await self.host.post(server.ACTIVATION_PATH, headers=headers)
+        self.assertEqual(allowed.status, 200)
+        self.assertEqual(await allowed.text(), "browser")
+
+        async with self.host.ws_connect(server.ACTIVATION_PATH, headers=headers) as window:
+            activated = await self.host.post(server.ACTIVATION_PATH, headers=headers)
+            self.assertEqual(await activated.text(), "desktop")
+            self.assertEqual(await window.receive_json(timeout=2), {"action": "focus"})
+            with self.assertRaises(WSServerHandshakeError) as duplicate:
+                await self.host.ws_connect(server.ACTIVATION_PATH, headers=headers)
+            self.assertEqual(duplicate.exception.status, 409)
+            self.assertEqual(await window.receive_json(timeout=2), {"action": "focus"})
+        self.assertIsNone(self.app[server.STATE].desktop_socket)
+
+        other = web.AppRunner(server.create_app(
+            data_dir=self.root / "data", upload_dir=self.root / "uploads", lan_ip="192.168.1.20",
+        ))
+        try:
+            with self.assertRaises(server.InstanceAlreadyRunning):
+                await other.setup()
+        finally:
+            await other.cleanup()
+        self.assertEqual(server.load_json(instance_file, None), marker)
+        await self.http.close()
+        self.assertFalse(instance_file.exists())
+
+    async def test_local_folder_selection_requires_instance_token(self):
+        marker = server.load_json(self.root / "data" / server.INSTANCE_INFO, None)
+        headers = {server.ACTIVATION_HEADER: marker["token"]}
+        folder = self.root / "我的文件夹"
+        (folder / "空目录").mkdir(parents=True)
+        data = {"path": str(folder)}
+        denied = await self.host.post(server.FOLDER_SELECTION_PATH, json=data)
+        self.assertEqual(denied.status, 403)
+        selected = await self.host.post(server.FOLDER_SELECTION_PATH, json=data, headers=headers)
+        selection = await selected.json()
+        self.assertEqual(set(selection), {"name", "selection"})
+        self.assertEqual(selection["name"], folder.name)
+        await self.pair(self.host, host=True)
+        result = await self.host.post(
+            "/api/upload-folder", params={"selection": selection["selection"]},
+        )
+        self.assertEqual(result.status, 200, await result.text())
+        entry = (await result.json())["message"]
+        response = await self.host.get(f"/api/download/{entry['id']}")
+        with zipfile.ZipFile(io.BytesIO(await response.read())) as archive:
+            self.assertTrue(archive.getinfo("我的文件夹/空目录/").is_dir())
+
+    async def test_native_file_selection_streams_only_after_send(self):
+        marker = server.load_json(self.root / "data" / server.INSTANCE_INFO, None)
+        headers = {server.ACTIVATION_HEADER: marker["token"]}
+        source = self.root / "拖入.txt"
+        source.write_bytes(b"menu bar file")
+        selected = await self.host.post(
+            server.FOLDER_SELECTION_PATH, json={"path": str(source), "kind": "file"}, headers=headers,
+        )
+        self.assertEqual(selected.status, 200)
+        selection = await selected.json()
+        self.assertEqual(selection["size"], source.stat().st_size)
+        self.assertEqual(self.app[server.STATE].history, [])
+        await self.pair(self.host, host=True)
+        result = await self.host.post("/api/upload", params={"selection": selection["selection"]})
+        self.assertEqual(result.status, 200, await result.text())
+        entry = (await result.json())["message"]
+        response = await self.host.get(f"/api/download/{entry['id']}")
+        self.assertEqual(await response.read(), b"menu bar file")
+
+    async def test_local_shutdown_requires_token_and_schedules_callback(self):
+        stop = asyncio.Event()
+        app = server.create_app(
+            data_dir=self.root / "shutdown-data", upload_dir=self.root / "shutdown-uploads",
+            lan_ip="192.168.1.20", stop_service=stop.set,
+        )
+        async with TestClient(TestServer(app)) as client:
+            token = app[server.STATE].activation_token
+            denied = await client.post(server.SHUTDOWN_PATH)
+            self.assertEqual(denied.status, 403)
+            headers = {server.ACTIVATION_HEADER: token}
+            denied = await client.post(server.SHUTDOWN_PATH, headers={**headers, **self.lan_headers})
+            self.assertEqual(denied.status, 403)
+            self.assertFalse(stop.is_set())
+            response = await client.post(server.SHUTDOWN_PATH, headers=headers)
+            self.assertEqual(response.status, 202)
+            await asyncio.wait_for(stop.wait(), 2)
 
     async def upload(self, client, target, data=b"document", filename="附件 #1.txt", **query):
         form = FormData(quote_fields=False)

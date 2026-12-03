@@ -10,9 +10,11 @@ import logging
 import os
 import re
 import secrets
+import signal
 import socket
 import stat
 import tempfile
+import threading
 import time
 import unicodedata
 import uuid
@@ -32,6 +34,11 @@ MAX_UPLOADS = 4
 UPLOAD_CHUNK_SIZE = 64 * 1024
 PAIRING_SECONDS = 300
 SESSION_COOKIE = "lan_transfer_session"
+INSTANCE_INFO = ".instance.json"
+ACTIVATION_PATH = "/api/local/activate"
+ACTIVATION_HEADER = "X-LAN-Transfer-Instance"
+FOLDER_SELECTION_PATH = "/api/local/folder-selection"
+SHUTDOWN_PATH = "/api/local/shutdown"
 FILE_ID = re.compile(r"[0-9a-f]{12}|[0-9a-f]{32}")
 UPLOAD_ID = re.compile(r"[0-9a-f]{32}")
 MANAGED_FILE = re.compile(r"[0-9a-f]{32}\.(blob|part)")
@@ -44,6 +51,30 @@ PREVIEW_TYPES = {
     ".ico": "image/x-icon",
 }
 LOG = logging.getLogger(__name__)
+
+
+class InstanceAlreadyRunning(RuntimeError):
+    pass
+
+
+class NativeFolderPicker:
+    def __init__(self):
+        self.selections = {}
+        self.lock = threading.Lock()
+
+    def remember(self, path):
+        selection = secrets.token_urlsafe(32)
+        with self.lock:
+            self.selections[selection] = path
+        return {"selection": selection, "name": path.name}
+
+    def get(self, selection):
+        with self.lock:
+            return self.selections.get(selection)
+
+    def discard(self, selection):
+        with self.lock:
+            self.selections.pop(selection, None)
 
 
 def detect_lan_ip():
@@ -131,6 +162,8 @@ class TransferState:
         self.code = ""
         self.code_expires = 0
         self.active_uploads = set()
+        self.activation_token = secrets.token_urlsafe(32)
+        self.desktop_socket = None
         self.collect_orphans()
 
     def collect_orphans(self):
@@ -637,10 +670,29 @@ async def write_local_folder(root, archive, upload_dir):
 
 async def upload_handler(request):
     device_id = require_device(request)
+    selection = request.query.get("selection")
+    picker = request.app[NATIVE_FOLDER_PICKER]
+    if selection is not None and not is_host(request):
+        raise web.HTTPForbidden(text="此设备无法使用原生附件")
+
+    async def write(output):
+        if selection is None:
+            return await write_file_upload(request, output)
+        path = picker.get(selection)
+        if path is None or not stat.S_ISREG(local_entry_mode(path)):
+            raise ValueError("所选文件已不可用")
+        with path.open("rb") as source:
+            while chunk := source.read(UPLOAD_CHUNK_SIZE):
+                output.write(chunk)
+                await asyncio.sleep(0)
+        return display_filename(path.name)
+
     entry = await store_upload(
         request.app[STATE], device_id, request.query.get("to", "all"), request.query.get("upload_id"),
-        lambda output: write_file_upload(request, output),
+        write,
     )
+    if selection is not None:
+        picker.discard(selection)
     return web.json_response({"ok": True, "message": public_message(entry)})
 
 
@@ -714,6 +766,14 @@ async def index_handler(request):
     )
 
 
+async def app_info_handler(request):
+    try:
+        version = (BASE_DIR / "VERSION").read_text(encoding="utf-8").strip()
+    except OSError:
+        version = ""
+    return web.json_response({"version": version})
+
+
 async def lan_info_handler(request):
     require_device(request)
     state = request.app[STATE]
@@ -731,13 +791,16 @@ async def lan_info_handler(request):
 async def close_connections(app):
     if STATE not in app:
         return
-    sockets = [ws for group in app[STATE].connections.values() for ws in group]
+    state = app[STATE]
+    sockets = [ws for group in state.connections.values() for ws in group]
+    if state.desktop_socket is not None and state.desktop_socket.prepared:
+        sockets.append(state.desktop_socket)
     await asyncio.gather(*(ws.close(code=1001, message=b"Server shutting down") for ws in sockets))
 
 
 def create_app(
     *, data_dir=None, upload_dir=None, static_dir=None, port=PORT, lan_ip=None,
-    native_folder_picker=None,
+    native_folder_picker=None, activate_window=None, stop_service=None,
 ):
     data_dir = data_dir or BASE_DIR / "data"
     upload_dir = upload_dir or BASE_DIR / "uploads"
@@ -758,21 +821,118 @@ def create_app(
 
                     fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError as error:
-                raise RuntimeError("LAN Transfer is already using this data directory") from error
-            app[STATE] = TransferState(data_dir, upload_dir, static_dir, port, lan_ip)
-            yield
+                if error.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                    raise
+                raise InstanceAlreadyRunning("LAN Transfer is already using this data directory") from error
+            state = app[STATE] = TransferState(data_dir, upload_dir, static_dir, port, lan_ip)
+            instance_file = data_dir / INSTANCE_INFO
+            try:
+                try:
+                    save_json(instance_file, {"port": port, "token": state.activation_token})
+                except OSError:
+                    LOG.warning("Could not write local instance information", exc_info=True)
+                yield
+            finally:
+                try:
+                    instance_file.unlink(missing_ok=True)
+                except OSError:
+                    LOG.warning("Could not remove local instance information", exc_info=True)
+
+    def require_local_instance(request):
+        state = request.app[STATE]
+        supplied = request.headers.get(ACTIVATION_HEADER, "").encode()
+        if not is_host(request) or not hmac.compare_digest(supplied, state.activation_token.encode()):
+            raise web.HTTPForbidden()
+        return state
+
+    async def focus_attached_window(state):
+        socket = state.desktop_socket
+        if socket is None or not socket.prepared or socket.closed:
+            return False
+        await send_event(socket, {"action": "focus"})
+        return not socket.closed
+
+    async def activate_handler(request):
+        state = require_local_instance(request)
+        if activate_window is not None:
+            if activate_window() is False:
+                raise web.HTTPServiceUnavailable()
+        elif not await focus_attached_window(state):
+            return web.Response(text="browser")
+        return web.Response(text="desktop")
+
+    async def attach_desktop_handler(request):
+        state = require_local_instance(request)
+        if activate_window is not None:
+            if activate_window() is False:
+                raise web.HTTPServiceUnavailable()
+            raise web.HTTPConflict()
+        if state.desktop_socket is not None and not state.desktop_socket.closed:
+            await focus_attached_window(state)
+            raise web.HTTPConflict()
+        socket = web.WebSocketResponse(heartbeat=10, max_msg_size=1024)
+        state.desktop_socket = socket
+        try:
+            await socket.prepare(request)
+            async for _ in socket:
+                pass
+        finally:
+            if state.desktop_socket is socket:
+                state.desktop_socket = None
+        return socket
+
+    async def select_folder_handler(request):
+        require_local_instance(request)
+        picker = request.app[NATIVE_FOLDER_PICKER]
+        try:
+            data = await request.clone(client_max_size=65536).json()
+        except ValueError:
+            raise web.HTTPBadRequest() from None
+        if not isinstance(data, dict):
+            raise web.HTTPBadRequest()
+        if request.method == "DELETE":
+            selection = data.get("selection")
+            if not isinstance(selection, str):
+                raise web.HTTPBadRequest()
+            picker.discard(selection)
+            return web.Response(status=204)
+        path = data.get("path")
+        if not isinstance(path, str) or not Path(path).is_absolute():
+            raise web.HTTPBadRequest()
+        path = Path(path)
+        if data.get("kind") == "file":
+            try:
+                if not stat.S_ISREG(local_entry_mode(path)):
+                    raise ValueError("此附件不是普通文件")
+                size = path.stat().st_size
+            except (OSError, ValueError) as error:
+                raise web.HTTPBadRequest(text="无法读取所选文件") from error
+            return web.json_response({**picker.remember(path), "size": size})
+        return web.json_response(picker.remember(path))
+
+    async def shutdown_handler(request):
+        require_local_instance(request)
+        if stop_service is None:
+            raise web.HTTPConflict(text="请通过启动此服务的工具停止它")
+        asyncio.get_running_loop().call_later(0.15, stop_service)
+        return web.Response(status=202)
 
     app = web.Application(middlewares=[protect_request])
-    if native_folder_picker is not None:
-        app[NATIVE_FOLDER_PICKER] = native_folder_picker
+    app[NATIVE_FOLDER_PICKER] = native_folder_picker or NativeFolderPicker()
     app.cleanup_ctx.append(storage_context)
     app.router.add_get("/ws", ws_handler)
     app.router.add_post("/api/session", session_handler)
+    app.router.add_post(ACTIVATION_PATH, activate_handler)
+    app.router.add_get(ACTIVATION_PATH, attach_desktop_handler)
+    app.router.add_post(FOLDER_SELECTION_PATH, select_folder_handler)
+    app.router.add_delete(FOLDER_SELECTION_PATH, select_folder_handler)
+    app.router.add_post(SHUTDOWN_PATH, shutdown_handler)
     app.router.add_post("/api/upload", upload_handler)
     app.router.add_post("/api/upload-folder", upload_folder_handler)
     app.router.add_get("/api/download/{file_id}", download_handler)
     app.router.add_get("/api/file/{file_id}", preview_handler)
     app.router.add_get("/api/lan-info", lan_info_handler)
+    app.router.add_get("/api/app-info", app_info_handler)
     app.router.add_get("/", index_handler)
     app.router.add_static("/static", static_dir)
     app.on_shutdown.append(close_connections)
@@ -782,7 +942,10 @@ def create_app(
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     lan_ip = detect_lan_ip()
-    app = create_app(lan_ip=lan_ip)
+    app = create_app(lan_ip=lan_ip, stop_service=lambda: signal.raise_signal(signal.SIGTERM))
     print(f"  Host: http://localhost:{PORT}")
     print(f"  LAN:  http://{lan_ip}:{PORT}")
-    web.run_app(app, host=HOST, port=PORT, print=None, handler_cancellation=True)
+    try:
+        web.run_app(app, host=HOST, port=PORT, print=None, handler_cancellation=True)
+    except InstanceAlreadyRunning:
+        raise SystemExit("LAN Transfer 已在运行，请使用已打开的桌面窗口或网页。") from None

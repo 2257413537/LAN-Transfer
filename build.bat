@@ -18,7 +18,7 @@ if exist dist rmdir /s /q dist
 if exist "LAN Transfer.spec" del "LAN Transfer.spec"
 
 echo [3/4] Building with PyInstaller...
-python -m PyInstaller --noconfirm --onefile --windowed --name "LAN Transfer" --icon "public\app.ico" --add-data "public;public" desktop.py || exit /b 1
+python -m PyInstaller --noconfirm --onefile --windowed --name "LAN Transfer" --icon "public\app.ico" --add-data "public;public" --add-data "VERSION;." desktop.py || exit /b 1
 
 echo [4/4] Done!
 echo.

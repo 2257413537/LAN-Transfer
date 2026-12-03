@@ -847,6 +847,44 @@ html, body { height: 100%; width: 100%; font-family: 'Roboto', sans-serif; backg
 
 /* --- QR code button & dialog --- */
 .qr-btn { flex-shrink: 0; }
+.settings-btn { flex-shrink: 0; }
+.settings-dialog {
+  width: min(420px, calc(100% - 28px));
+  max-height: calc(100% - 32px);
+  margin: auto;
+  padding: 18px 22px 22px;
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--on-surface);
+  box-shadow: 0 12px 36px var(--shadow);
+}
+.settings-dialog::backdrop { background: rgba(0, 0, 0, .45); }
+.settings-header { display: flex; align-items: center; justify-content: space-between; }
+.settings-header h2 { font-size: 22px; font-weight: 600; }
+.settings-section {
+  display: grid;
+  gap: 8px;
+  padding-top: 14px;
+  margin-top: 12px;
+  border-top: 1px solid var(--outline-variant);
+  font-size: 14px;
+}
+.settings-section h3 { font-size: 16px; }
+.settings-section select {
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+}
+.settings-links { display: flex; gap: 8px 16px; flex-wrap: wrap; }
+.settings-links a { color: var(--primary); text-decoration: underline; }
+#appVersion, #quitBehaviorHelp { color: var(--on-surface-variant); }
+.settings-error { color: #b3261e; }
+.settings-error:empty { display: none; }
 .qr-overlay::backdrop { background: rgba(0,0,0,.45); }
 .qr-dialog {
   background: var(--surface-container-high, #e6e8ee);
