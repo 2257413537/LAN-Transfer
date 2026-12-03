@@ -1,3 +1,4 @@
 aiohttp>=3.9
+certifi>=2025.1.31
 qrcode[pil]>=7.4
 pywebview>=5.0

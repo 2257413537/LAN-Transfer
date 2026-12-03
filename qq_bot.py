@@ -7,13 +7,18 @@ import hmac
 import json
 import logging
 import secrets
+import ssl
 import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import PurePosixPath
 from urllib.parse import quote, unquote, urljoin
 
-from aiohttp import ClientError, ClientSession, ClientTimeout, DummyCookieJar, web
+import certifi
+from aiohttp import (
+    ClientConnectorCertificateError, ClientError, ClientSession, ClientTimeout, DummyCookieJar,
+    TCPConnector, web,
+)
 from yarl import URL
 
 LOG = logging.getLogger(__name__)
@@ -30,6 +35,15 @@ QQ_MEDIA_DOMAINS = ("qq.com", "qq.com.cn", "qpic.cn", "qlogo.cn")
 
 class QQRequestRejected(ValueError):
     pass
+
+
+def qq_http_session(timeout):
+    # Frozen builds may point OpenSSL at a certificate directory on the build machine.
+    context = ssl.create_default_context()
+    context.load_verify_locations(cafile=certifi.where())
+    return ClientSession(
+        connector=TCPConnector(ssl=context), timeout=ClientTimeout(total=timeout), cookie_jar=DummyCookieJar(),
+    )
 
 
 @dataclass
@@ -103,9 +117,11 @@ class QQInbox:
             await self.update()
 
     async def verify_credentials(self):
-        async with ClientSession(timeout=ClientTimeout(total=10), cookie_jar=DummyCookieJar()) as http:
+        async with qq_http_session(timeout=10) as http:
             try:
                 await self.authorization(http)
+            except ClientConnectorCertificateError as error:
+                raise ValueError("无法验证 QQ 服务器的 HTTPS 证书") from error
             except ClientError as error:
                 if 400 <= getattr(error, "status", 0) < 500:
                     raise ValueError("QQ 未接受凭证，请确认 AppID 和 AppSecret 来自同一个机器人") from error
@@ -150,7 +166,7 @@ class QQInbox:
                 return result
 
     async def run(self):
-        async with ClientSession(timeout=ClientTimeout(total=20), cookie_jar=DummyCookieJar()) as http:
+        async with qq_http_session(timeout=20) as http:
             self.http = http
             worker = asyncio.create_task(self.process_messages(http))
             delay = 2
@@ -159,6 +175,8 @@ class QQInbox:
                     try:
                         await self.connect(http)
                         error = "QQ 连接已断开，正在重连"
+                    except ClientConnectorCertificateError:
+                        error = "无法验证 QQ 服务器的 HTTPS 证书"
                     except (ClientError, TimeoutError, ValueError, KeyError, TypeError) as exc:
                         error = str(exc) if isinstance(exc, ValueError) and str(exc).startswith("QQ ") else "QQ 连接失败，正在重连"
                     if self.online:
