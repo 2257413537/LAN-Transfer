@@ -403,8 +403,9 @@ function renderDeviceTabs() {
 
   var fragment = document.createDocumentFragment();
   appendTab(fragment, { id: "all", icon: "devices", name: "全部设备" });
+  if (devices[QQ_INBOX]) appendTab(fragment, devices[QQ_INBOX]);
   Object.values(devices)
-    .filter(function(device) { return device.id !== myDeviceId; })
+    .filter(function(device) { return device.id !== myDeviceId && device.id !== QQ_INBOX; })
     .sort(function(a, b) { return Number(b.online) - Number(a.online); })
     .forEach(function(device) { appendTab(fragment, device); });
   deviceTabsEl.replaceChildren(fragment);

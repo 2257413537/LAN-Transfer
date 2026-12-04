@@ -1,14 +1,17 @@
 import asyncio
 import errno
 import io
+import json
 import tempfile
 import unittest
 import zipfile
+from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from urllib.parse import quote
 
-from aiohttp import CookieJar, FormData, WSServerHandshakeError
+from aiohttp import CookieJar, FormData, WSMessage, WSServerHandshakeError
 from aiohttp.test_utils import TestClient, TestServer
 from aiohttp import web
 
@@ -228,6 +231,42 @@ class TransferTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await peer.get(url)).status, 404)
         self.assertEqual(list((self.root / "uploads").iterdir()), [])
         self.assertEqual(server.load_json(self.root / "data" / "messages.json", None), [])
+
+    async def test_qq_reconnect_identifies_after_an_unconfirmed_resume(self):
+        inbox = server.QQInbox("123", "secret", self.root / "data", None, AsyncMock(), None, receive_text=None)
+        inbox.session_id, inbox.sequence = "pre-sleep-session", 17
+        hello = {"op": 10, "d": {"heartbeat_interval": 30000}}
+        closed = WSMessage(web.WSMsgType.CLOSED, None, None)
+        ready = WSMessage(web.WSMsgType.TEXT, json.dumps({
+            "op": 0, "t": "READY", "s": 1, "d": {"session_id": "fresh-session"},
+        }), None)
+        sockets = iter([
+            SimpleNamespace(close_code=1006, receive_json=AsyncMock(return_value=hello),
+                            send_json=AsyncMock(), receive=AsyncMock(return_value=closed)),
+            SimpleNamespace(close_code=1006, receive_json=AsyncMock(return_value=hello),
+                            send_json=AsyncMock(), receive=AsyncMock(side_effect=[ready, closed])),
+        ])
+
+        @asynccontextmanager
+        async def connect_socket(*_args, **_kwargs):
+            socket = next(sockets)
+            yield socket
+            attempted.append(socket.send_json.call_args.args[0])
+
+        attempted = []
+        http = SimpleNamespace(ws_connect=connect_socket)
+        with patch.object(inbox, "api", new=AsyncMock(return_value={"url": "wss://gateway.qq.com"})), patch.object(
+            inbox, "authorization", new=AsyncMock(return_value="QQBot test-token"),
+        ):
+            await inbox.connect(http)
+            self.assertIsNone(inbox.session_id)
+            await inbox.connect(http)
+
+        self.assertEqual(attempted[0]["op"], 6)
+        self.assertEqual(attempted[0]["d"]["seq"], 17)
+        self.assertEqual(attempted[1]["op"], 2)
+        self.assertEqual(inbox.session_id, "fresh-session")
+        self.assertTrue(inbox.online)
 
     async def test_qq_setup_validates_credentials_and_shows_live_binding(self):
         await self.pair(self.host, host=True)

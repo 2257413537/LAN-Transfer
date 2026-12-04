@@ -132,7 +132,8 @@ class QQInbox:
                 raise ValueError("QQ 未接受凭证，请确认 AppID 和 AppSecret 来自同一个机器人") from error
 
     async def authorization(self, http):
-        if time.monotonic() >= self.token_expiry:
+        # QQ tokens expire while the computer sleeps, even if its monotonic clock pauses.
+        if time.time() >= self.token_expiry:
             async with http.post(
                 TOKEN_URL, json={"appId": self.app_id, "clientSecret": self.secret},
                 allow_redirects=False,
@@ -142,7 +143,7 @@ class QQInbox:
             if not isinstance(body, dict) or not body.get("access_token"):
                 raise ValueError("QQ 凭证验证失败")
             self.token = body["access_token"]
-            self.token_expiry = time.monotonic() + max(1, int(body["expires_in"]) - 60)
+            self.token_expiry = time.time() + max(1, int(body["expires_in"]) - 60)
         return f"QQBot {self.token}"
 
     async def api(self, http, method, path, **kwargs):
@@ -279,20 +280,33 @@ class QQInbox:
             if hello["op"] != 10:
                 raise ValueError("QQ 网关握手失败")
             interval = hello["d"]["heartbeat_interval"] / 1000
-            if self.session_id:
+            resume_id, resume_sequence = self.session_id, self.sequence
+            # An old session is tried once. Keep it only if QQ confirms the resume.
+            self.session_id = self.sequence = None
+            if resume_id and resume_sequence is not None:
+                self.sequence = resume_sequence
                 await socket.send_json({
-                    "op": 6, "d": {"token": auth, "session_id": self.session_id, "seq": self.sequence},
+                    "op": 6, "d": {"token": auth, "session_id": resume_id, "seq": resume_sequence},
                 })
             else:
                 await socket.send_json({
                     "op": 2, "d": {"token": auth, "intents": PRIVATE_MESSAGE_INTENT, "shard": [0, 1]},
                 })
-            deadline = time.monotonic() + min(interval, 15)
+            now = time.monotonic()
+            handshake_deadline = now + 20
+            deadline = now + min(interval, 15)
+            connected = False
             awaiting_ack = False
             while True:
+                now = time.monotonic()
+                if not connected and now >= handshake_deadline:
+                    raise ValueError("QQ 网关未确认连接，正在重连")
+                next_deadline = deadline if connected else min(deadline, handshake_deadline)
                 try:
-                    message = await socket.receive(timeout=max(0.001, deadline - time.monotonic()))
+                    message = await socket.receive(timeout=max(0.001, next_deadline - now))
                 except TimeoutError:
+                    if not connected and time.monotonic() >= handshake_deadline:
+                        raise ValueError("QQ 网关未确认连接，正在重连") from None
                     if awaiting_ack:
                         return
                     await socket.send_json({"op": 1, "d": self.sequence})
@@ -313,14 +327,13 @@ class QQInbox:
                 elif op == 7:
                     return
                 elif op == 9:
-                    if packet.get("d") is not True:
-                        self.session_id = self.sequence = None
+                    self.session_id = self.sequence = None
                     raise ValueError("QQ 网关拒绝了会话")
                 elif op == 0:
                     event = packet.get("t")
                     if event in ("READY", "RESUMED"):
-                        if event == "READY":
-                            self.session_id = packet["d"]["session_id"]
+                        self.session_id = packet["d"]["session_id"] if event == "READY" else resume_id
+                        connected = True
                         LOG.info("QQ 收件箱已连接")
                         await self.set_status(True)
                     elif event == "C2C_MESSAGE_CREATE":

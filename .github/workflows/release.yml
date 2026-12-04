@@ -1,4 +1,5 @@
 name: Desktop release
+run-name: Desktop release · ${{ github.sha }}
 
 on:
   push:
